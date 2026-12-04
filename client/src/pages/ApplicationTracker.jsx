@@ -35,7 +35,7 @@ import {
   FaCheckCircle
 } from "react-icons/fa"
 
-const API = "http://localhost:8000/api"
+const API = `${import.meta.env.VITE_SERVER_URL}/api`
 
 const statuses = ["Applied", "Assessment", "Interview", "Selected", "Rejected"]
 
@@ -673,9 +673,6 @@ const ApplicationTracker = () => {
                 <h2 className="text-lg font-bold text-[#211B3A]">
                   Application Pipeline
                 </h2>
-                <span className="rounded-lg bg-[#F3EFFF] px-2.5 py-1 text-[10px] font-bold text-[#7657E8]">
-                  KANBAN BOARD
-                </span>
               </div>
 
               <p className="mt-1 text-sm text-[#918AA5]">
