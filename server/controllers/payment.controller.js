@@ -57,8 +57,6 @@ export const verifyPayment= async(req,res)=>{
         if(payment.status === "paid"){
             return res.json ({message: "Already processed"})
         }
-
-        //update payment record
         payment.status ="paid";
         payment.razorpayPaymentId= razorpay_payment_id;
         await payment.save();

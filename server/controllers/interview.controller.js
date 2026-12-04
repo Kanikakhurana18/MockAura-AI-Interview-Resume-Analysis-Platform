@@ -317,7 +317,6 @@ Example:
                     .trim()
             })
 
-            // Remove empty or invalid questions
             questionsArray = questionsArray.filter(question =>
                 typeof question === "string" &&
                 question.length >= 15 &&
@@ -386,8 +385,6 @@ Example:
         })
     }
 }
-
-
 
 
 export const submitAnswer = async (req, res) => {
@@ -562,10 +559,6 @@ Return ONLY valid JSON in exactly this format:
     }
 }
 
-
-
-
-
 export const generateIdealAnswer = async (req, res) => {
     try {
         const { interviewId } = req.body
@@ -668,7 +661,6 @@ Return ONLY valid JSON in this exact format:
         })
     }
 }
-
 
 
 export const finishInterview = async (req, res) => {

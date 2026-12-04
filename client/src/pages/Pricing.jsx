@@ -32,7 +32,7 @@ function Pricing() {
             id: "basic",
             name: "Starter Pack",
             price: "₹500",
-            amount: 50000,
+            amount: 500,
             credits: 900,
             description: "Great for focused practice and improving your skills.",
             features: [
@@ -46,7 +46,7 @@ function Pricing() {
             id: "pro",
             name: "Pro Pack",
             price: "₹1000",
-            amount: 100000,
+            amount: 1000,
             credits: 1800,
             description: "The complete experience for serious job preparation.",
             features: [
@@ -143,7 +143,7 @@ function Pricing() {
                         <FaArrowLeft />
                     </button>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2">
                         <div className="w-10 h-10 rounded-xl bg-[#7657E8] text-white flex items-center justify-center shadow-md shadow-purple-200">
                             <FaRobot className="text-xl" />
                         </div>
