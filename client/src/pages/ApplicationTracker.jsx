@@ -226,6 +226,7 @@ const ApplicationCard = ({ item, onEdit, onDelete }) => {
   )
 }
 
+
 const ApplicationColumn = ({
   status,
   items,
@@ -240,12 +241,16 @@ const ApplicationColumn = ({
 
   return (
     <div className="flex w-71.25 shrink-0 flex-col">
+
+      {/* Column Header */}
       <div className="mb-3 flex items-center justify-between px-1">
         <div className="flex items-center gap-2">
           <span className={`h-2.5 w-2.5 rounded-full ${config.color}`} />
+
           <h3 className="text-sm font-bold text-[#332B4A]">
             {status}
           </h3>
+
           <span className="rounded-md bg-[#F0EDF7] px-2 py-0.5 text-[10px] font-bold text-[#817B96]">
             {items.length}
           </span>
@@ -256,25 +261,36 @@ const ApplicationColumn = ({
         </span>
       </div>
 
+      {/* Fixed Height Drop Zone */}
       <div
         ref={setNodeRef}
-        className={`flex min-h-97.5 flex-1 flex-col gap-3 rounded-2xl border p-3 transition-colors ${
+        className={`flex h-[420px] min-h-0 flex-col overflow-hidden rounded-2xl border p-3 transition-colors ${
           isOver
             ? "border-[#A58CF4] bg-[#F1ECFF]"
             : "border-[#EEEAF7] bg-[#F7F5FC]"
         }`}
       >
+
         {items.length ? (
-          items.map(item => (
-            <ApplicationCard
-              key={item._id}
-              item={item}
-              onEdit={onEdit}
-              onDelete={onDelete}
-            />
-          ))
+
+          /* Internal Scrollable Area */
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden overscroll-contain pr-1">
+
+            {items.map(item => (
+              <ApplicationCard
+                key={item._id}
+                item={item}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
+            ))}
+
+          </div>
+
         ) : (
-          <div className={`flex min-h-37.5 flex-1 flex-col items-center justify-center rounded-xl border border-dashed ${
+
+          /* Empty Column */
+          <div className={`flex min-h-0 flex-1 flex-col items-center justify-center rounded-xl border border-dashed ${
             isOver
               ? "border-[#A58CF4] bg-white"
               : "border-[#DDD6EE]"
@@ -282,15 +298,19 @@ const ApplicationColumn = ({
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#B7ABD9]">
               <FaBriefcase />
             </div>
+
             <p className="mt-3 text-xs font-medium text-[#A09AAF]">
               {isOver ? "Drop application here" : "No applications yet"}
             </p>
           </div>
+
         )}
+
       </div>
     </div>
   )
 }
+
 
 const ApplicationTracker = () => {
   const [applications, setApplications] = useState([])
