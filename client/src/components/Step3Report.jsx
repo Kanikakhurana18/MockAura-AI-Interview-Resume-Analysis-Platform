@@ -1,4 +1,3 @@
-
 import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -38,7 +37,6 @@ function Step3Report({
     idealAnswersError = ''
 }) {
     const navigate = useNavigate()
-
     if (!report) {
         return (
             <div className="min-h-screen bg-[#FAF9FF] flex items-center justify-center px-4">
@@ -328,7 +326,7 @@ function Step3Report({
 
     return (
         <div className="min-h-screen bg-[#FAF9FF] px-4 sm:px-6 lg:px-10 py-6 sm:py-9">
-            <div className="max-w-[1440px] mx-auto">
+            <div className="max-w-360 mx-auto">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5 mb-7">
                     <div className="flex items-start gap-3 sm:gap-4">
                         <button
@@ -368,7 +366,7 @@ function Step3Report({
                 <motion.div
                     initial={{ opacity: 0, y: 15 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#7657E8] via-[#8063E9] to-[#A18BF0] p-6 sm:p-8 lg:p-10 mb-7 shadow-[0_12px_35px_rgba(118,87,232,0.18)]"
+                    className="relative overflow-hidden rounded-3xl bg-linear-to-br from-[#7657E8] via-[#8063E9] to-[#A18BF0] p-6 sm:p-8 lg:p-10 mb-7 shadow-[0_12px_35px_rgba(118,87,232,0.18)]"
                 >
                     <div className="absolute -top-24 -right-16 w-72 h-72 rounded-full border border-white/10" />
                     <div className="absolute -bottom-36 right-32 w-80 h-80 rounded-full border border-white/10" />
@@ -390,17 +388,17 @@ function Step3Report({
                             </p>
 
                             <div className="flex flex-wrap gap-3 mt-7">
-                                <div className="bg-white/15 border border-white/15 rounded-xl px-4 py-3 min-w-[125px]">
+                                <div className="bg-white/15 border border-white/15 rounded-xl px-4 py-3 min-w-31.25">
                                     <p className="text-white/65 text-xs">Questions</p>
                                     <p className="text-xl font-bold mt-1">{questionWiseScore.length}</p>
                                 </div>
 
-                                <div className="bg-white/15 border border-white/15 rounded-xl px-4 py-3 min-w-[125px]">
+                                <div className="bg-white/15 border border-white/15 rounded-xl px-4 py-3 min-w-31.25">
                                     <p className="text-white/65 text-xs">Average Score</p>
                                     <p className="text-xl font-bold mt-1">{averageQuestionScore.toFixed(1)}/10</p>
                                 </div>
 
-                                <div className="bg-white/15 border border-white/15 rounded-xl px-4 py-3 min-w-[125px]">
+                                <div className="bg-white/15 border border-white/15 rounded-xl px-4 py-3 min-w-31.25">
                                     <p className="text-white/65 text-xs">Unanswered</p>
                                     <p className="text-xl font-bold mt-1">{unansweredCount}</p>
                                 </div>
@@ -541,7 +539,7 @@ function Step3Report({
                                             initial={{ width: 0 }}
                                             animate={{ width: `${Math.min(Math.max(item.value * 10, 0), 100)}%` }}
                                             transition={{ duration: 0.9, delay: index * 0.15 }}
-                                            className="h-full bg-gradient-to-r from-[#7657E8] to-[#A18BF0] rounded-full"
+                                            className="h-full bg-linear-to-r from-[#7657E8] to-[#A18BF0] rounded-full"
                                         />
                                     </div>
                                 </div>
@@ -625,7 +623,7 @@ function Step3Report({
                                         transition={{ delay: index * 0.06 }}
                                         className="border border-[#EAE5FF] rounded-2xl overflow-hidden"
                                     >
-                                        <div className="bg-gradient-to-r from-[#F7F4FF] to-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                                        <div className="bg-linear-to-r from-[#F7F4FF] to-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                                             <div className="flex items-start gap-3">
                                                 <div className="w-9 h-9 shrink-0 rounded-xl bg-[#7657E8] text-white flex items-center justify-center font-bold text-sm shadow-sm">
                                                     {String(index + 1).padStart(2, '0')}
@@ -662,7 +660,7 @@ function Step3Report({
                                                         <p className="text-sm font-bold text-[#7657E8]">Your Answer</p>
                                                     </div>
 
-                                                    <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap break-words">
+                                                    <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap wrap-break-word">
                                                         {q.answer?.trim() || 'You did not submit an answer.'}
                                                     </p>
                                                 </div>
@@ -676,7 +674,7 @@ function Step3Report({
                                                     </div>
 
                                                     {q.idealAnswer?.trim() ? (
-                                                        <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap break-words">
+                                                        <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap wrap-break-word">
                                                             {q.idealAnswer}
                                                         </p>
                                                     ) : idealAnswersLoading ? (
@@ -697,7 +695,7 @@ function Step3Report({
                                                     <FaBrain className="text-[#7657E8] text-sm" />
                                                     <p className="text-sm font-bold text-[#211B3A]">AI Feedback</p>
                                                 </div>
-                                                <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap break-words">
+                                                <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap wrap-break-word">
                                                     {q.feedback || 'No feedback available.'}
                                                 </p>
                                             </div>
@@ -708,7 +706,7 @@ function Step3Report({
                                                         <FaBullseye className="text-[#7657E8] text-sm" />
                                                         <p className="text-sm font-bold text-[#7657E8]">Why This Score?</p>
                                                     </div>
-                                                    <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap break-words">
+                                                    <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap wrap-break-word">
                                                         {q.scoreReason || 'Score explanation is not available.'}
                                                     </p>
                                                 </div>
@@ -718,7 +716,7 @@ function Step3Report({
                                                         <FaLightbulb className="text-[#168B68] text-sm" />
                                                         <p className="text-sm font-bold text-[#168B68]">How to Improve</p>
                                                     </div>
-                                                    <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap break-words">
+                                                    <p className="text-sm text-[#51466F] leading-relaxed whitespace-pre-wrap wrap-break-word">
                                                         {q.improvement || 'No improvement suggestion available.'}
                                                     </p>
                                                 </div>

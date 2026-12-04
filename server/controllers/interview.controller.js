@@ -1,6 +1,6 @@
 import fs from "fs"
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs"
-import { askAi } from "../services/openRouter.services.js"
+import { askAi } from "../services/gemini.services.js"
 import User from "../models/user.model.js"
 import Interview from "../models/interview.model.js"
 import mongoose from "mongoose"
@@ -27,8 +27,8 @@ const parseAIJson = (response) => {
 
     return JSON.parse(cleaned)
 }
-   
-   const isSkippedAnswer = answer => {
+
+const isSkippedAnswer = answer => {
     if (typeof answer !== "string" || !answer.trim()) return true
 
     const normalized = answer.trim().toLowerCase()
@@ -120,7 +120,7 @@ Return strictly valid JSON in this format:
         console.log(error)
 
         if (req.file && fs.existsSync(req.file.path)) {
-            await fs.promises.unlink(req.file.path).catch(() => {})
+            await fs.promises.unlink(req.file.path).catch(() => { })
         }
 
         return res.status(500).json({ message: error.message })
@@ -182,7 +182,7 @@ export const generateQuestion = async (req, res) => {
             ? resumeText.trim().slice(0, 20000)
             : "Not provided"
 
-        const safeJobDescription = jobDescription || "Not provided"
+        const safeJobDescription = jobDescription || ""
 
         const userPrompt = `
 Role: ${role}
@@ -199,57 +199,81 @@ Resume:
 ${safeResume}
 
 Job Description:
-${safeJobDescription}
+${safeJobDescription || "Not provided"}
+`
+
+const hasJobDescription = Boolean(jobDescription)
+
+const questionDistribution = hasJobDescription
+    ? `
+Question distribution:
+1. Easy: A question about the candidate's resume, background or experience.
+2. Easy: A question about an actual project or skill mentioned in the resume.
+3. Medium: A question about an important requirement from the job description.
+4. Medium: A question connecting the candidate's actual experience with the job description.
+5. Hard: A practical, challenging scenario relevant to the target role and job description.
+`
+    : `
+Question distribution:
+1. Easy: A question about the candidate's resume, background or experience.
+2. Easy: A question about an actual project or skill mentioned in the resume.
+3. Medium: A practical question about a technical skill mentioned in the resume.
+4. Medium: A question about problem-solving or applying the candidate's skills.
+5. Hard: A hypothetical, role-related technical or problem-solving scenario.
 `
 
         const messages = [
-            {
-                role: "system",
-                content: `You are an experienced professional interviewer conducting a realistic job interview.
+    {
+        role: "system",
+        content: `You are an experienced professional interviewer.
 
-Generate exactly 5 interview questions for the candidate.
+Generate exactly 5 interview questions.
 
-Use the candidate's role, experience, resume, projects, skills and job description to create relevant questions.
+Use the candidate's role, experience, resume, projects and skills.
 
-Question distribution:
-1. Easy question based on the candidate's resume, background or experience.
-2. Easy question based on a project or skill mentioned in the resume.
-3. Medium question based on an important skill or responsibility from the job description.
-4. Medium question connecting the candidate's resume or project experience with the job description.
-5. Hard and challenging question relevant to the target role and job requirements.
+${hasJobDescription
+    ? "Also use the provided job description to understand the role's requirements."
+    : "No job description is provided. Do not assume or invent any company-specific job requirements."}
 
-If no job description is provided, generate all questions using the role, experience, resume, projects and skills.
+${questionDistribution}
 
 For Technical mode:
 - Ask practical technical and problem-solving questions.
-- Focus on technologies and skills relevant to the role and job description.
-- Include questions about the candidate's actual projects where relevant.
-- Do not ask generic questions unrelated to the candidate's profile.
+- Focus on skills relevant to the candidate's resume.
+- Use the job description only when it is provided.
+- Ask about actual projects mentioned in the resume.
+- Hypothetical questions are allowed, but never imply the candidate has already worked on something they have not mentioned.
 
 For HR mode:
 - Ask realistic behavioral, situational and experience-based questions.
-- Use the resume and job description to make questions relevant to the position.
-- Include questions about teamwork, challenges, decisions and professional goals where appropriate.
+- Base personal-experience questions on the resume.
+- Do not invent the candidate's achievements or work experience.
 
 Strict rules:
-- Each question must contain between 15 and 25 words.
+- Generate exactly 5 questions.
+- Each question must contain 15 to 25 words.
 - Each question must be one complete sentence.
-- Do not number the questions.
-- Do not add explanations.
-- Do not add headings.
-- Do not add extra text before or after the questions.
-- Return one question per line.
+- Do not invent projects, companies, skills or past experience.
+- Do not assume the candidate has handled millions of records, distributed systems or production-scale applications unless the resume says so.
+- For unfamiliar concepts, frame questions as hypothetical scenarios using wording such as "How would you approach..."
 - Use simple, natural and conversational English.
-- Questions must be specific, practical and realistic.
-- Do not invent projects, skills or experience that are not provided.`
-            },
-            {
-                role: "user",
-                content: userPrompt
-            }
-        ]
+- Return ONLY a valid JSON array of 5 strings.
+- No numbering, markdown, code fences or explanations.
+
+Example:
+[
+    "Can you explain how you used React to build reusable components in your recent project?",
+    "How would you approach improving the performance of a backend API handling increasing user requests?"
+]`
+    },
+    {
+        role: "user",
+        content: userPrompt
+    }
+]
 
         const aiResponse = await askAi(messages)
+
         const responseText = typeof aiResponse === "string"
             ? aiResponse
             : ""
@@ -260,16 +284,61 @@ Strict rules:
             })
         }
 
-        const questionsArray = responseText
-            .split("\n")
-            .map(q => q.trim())
-            .map(q => q.replace(/^\d+[\).\s-]+/, "").replace(/^[-*]\s*/, ""))
-            .filter(q => q.length > 0)
-            .slice(0, 5)
+        let questionsArray = []
+
+        try {
+            const cleanedResponse = responseText
+                .replace(/```json/gi, "")
+                .replace(/```/g, "")
+                .trim()
+
+            const start = cleanedResponse.indexOf("[")
+            const end = cleanedResponse.lastIndexOf("]")
+
+            if (start === -1 || end === -1 || end <= start) {
+                throw new Error("AI did not return a valid question array.")
+            }
+
+            const parsed = JSON.parse(
+                cleanedResponse.substring(start, end + 1)
+            )
+
+            if (!Array.isArray(parsed)) {
+                throw new Error("AI response is not an array.")
+            }
+
+            questionsArray = parsed.map(item => {
+                const question = typeof item === "string"
+                    ? item
+                    : item?.question || ""
+
+                return String(question)
+                    .replace(/^\d+[\).\s-]+/, "")
+                    .trim()
+            })
+
+            // Remove empty or invalid questions
+            questionsArray = questionsArray.filter(question =>
+                typeof question === "string" &&
+                question.length >= 15 &&
+                question.split(/\s+/).length >= 5 &&
+                !["[", "]", "{", "}"].includes(question)
+            )
+
+        } catch (error) {
+            console.log("Question Parsing Error:", error.message)
+            console.log("AI Raw Response:", responseText)
+
+            return res.status(500).json({
+                message: "AI returned an invalid question format. Please try again."
+            })
+        }
 
         if (questionsArray.length !== 5) {
+            console.log("Invalid generated questions:", questionsArray)
+
             return res.status(500).json({
-                message: "AI failed to generate 5 questions. Please try again."
+                message: "AI failed to generate 5 valid questions. Please try again."
             })
         }
 
@@ -281,7 +350,7 @@ Strict rules:
             {
                 $inc: { credits: -100 }
             },
-            { returnDocument: "after"  }
+            { returnDocument: "after" }
         )
 
         if (!updatedUser) {
@@ -394,6 +463,25 @@ Evaluation criteria:
 - ScoreReason must clearly explain why the answer received that score.
 - Improvement must provide specific, actionable advice related to the question.
 - Never return empty feedback, scoreReason or improvement.
+- Feedback must be concise, maximum 2 sentences and 35 words.
+- Mention one strength and one specific improvement.
+- Avoid repeating the entire candidate answer.
+- Use simple, conversational English.
+- ScoreReason must be maximum 2 short sentences.
+- Improvement must be maximum 2 short sentences.
+
+Keep feedback short, simple, and conversational.
+
+1. Feedback: Maximum 2 short sentences.
+2. Score reason: Maximum 1 short sentence.
+3. Improvement: Maximum 2 short sentences.
+4. Use simple, encouraging language.
+5. Avoid overly formal phrases like
+   "The candidate demonstrates..." or
+   "A key strength is..."
+6. Give specific, actionable suggestions.
+7. Do not repeat the same point in all three sections.
+8. Focus on the candidate's actual answer.
 
 Return ONLY valid JSON in exactly this format:
 {
@@ -690,7 +778,7 @@ export const getMyInterviews = async (req, res) => {
             userId: req.userId
         })
             .sort({ createdAt: -1 })
-            .select("role experience mode finalScore status createdAt")
+            .select("role experience mode finalScore status createdAt questions")
 
         return res.status(200).json({ interviews })
     } catch (error) {

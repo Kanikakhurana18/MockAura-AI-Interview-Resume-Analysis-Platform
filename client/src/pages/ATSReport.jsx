@@ -70,11 +70,30 @@ function ATSReport() {
 
   const score = Math.min(100, Math.max(0, Number(report.atsScore) || 0))
   const breakdown = report.scoreBreakdown || {}
-  const matchedKeywords = Array.isArray(report.matchedKeywords) ? report.matchedKeywords : []
-  const missingRequired = Array.isArray(report.missingRequiredKeywords) ? report.missingRequiredKeywords : []
-  const missingPreferred = Array.isArray(report.missingPreferredKeywords) ? report.missingPreferredKeywords : []
-  const strengths = Array.isArray(report.strengths) ? report.strengths : []
-  const suggestions = Array.isArray(report.suggestions) ? report.suggestions : []
+
+  const matchedKeywords = Array.isArray(report.matchedKeywords)
+    ? report.matchedKeywords
+    : []
+
+  const partialKeywords = Array.isArray(report.partialKeywords)
+    ? report.partialKeywords
+    : []
+
+  const missingRequired = Array.isArray(report.missingRequiredKeywords)
+    ? report.missingRequiredKeywords
+    : []
+
+  const missingPreferred = Array.isArray(report.missingPreferredKeywords)
+    ? report.missingPreferredKeywords
+    : []
+
+  const strengths = Array.isArray(report.strengths)
+    ? report.strengths
+    : []
+
+  const suggestions = Array.isArray(report.suggestions)
+    ? report.suggestions
+    : []
 
   const bulletSuggestions = Array.isArray(report.bulletSuggestions)
     ? report.bulletSuggestions
@@ -93,7 +112,7 @@ function ATSReport() {
           ? report.requirements.preferred.length > 0
           : (
               Number(report.scoringInfo?.requirementCounts?.preferred) > 0 ||
-              breakdown.preferredSkills !== null && breakdown.preferredSkills !== undefined
+              (breakdown.preferredSkills !== null && breakdown.preferredSkills !== undefined)
             )
       )
 
@@ -112,12 +131,36 @@ function ATSReport() {
   }
 
   const scoreItems = [
-    { label: 'Required Skills', value: breakdown.requiredSkills, icon: <FaCode /> },
-    { label: 'Preferred Skills', value: hasPreferredSkills ? breakdown.preferredSkills : null, icon: <FaLightbulb /> },
-    { label: 'Experience Match', value: breakdown.experience, icon: <FaBriefcase /> },
-    { label: 'Project Relevance', value: breakdown.projects, icon: <FaChartLine /> },
-    { label: 'Education', value: breakdown.education, icon: <FaGraduationCap /> },
-    { label: 'Resume Readability', value: breakdown.readability, icon: <FaFileAlt /> }
+    {
+      label: 'Required Skills',
+      value: breakdown.requiredSkills,
+      icon: <FaCode />
+    },
+    {
+      label: 'Preferred Skills',
+      value: hasPreferredSkills ? breakdown.preferredSkills : null,
+      icon: <FaLightbulb />
+    },
+    {
+      label: 'Experience Match',
+      value: breakdown.experience ?? breakdown.experienceMatch,
+      icon: <FaBriefcase />
+    },
+    {
+      label: 'Project Relevance',
+      value: breakdown.projects ?? breakdown.projectRelevance,
+      icon: <FaChartLine />
+    },
+    {
+      label: 'Education',
+      value: breakdown.education ?? breakdown.educationMatch,
+      icon: <FaGraduationCap />
+    },
+    {
+      label: 'Resume Structure',
+      value: breakdown.readability ?? breakdown.resumeReadability,
+      icon: <FaFileAlt />
+    }
   ]
 
   const handlePrint = () => window.print()
@@ -271,7 +314,11 @@ function ATSReport() {
 
                 <div className="grid sm:grid-cols-2 gap-x-7 gap-y-5">
                   {scoreItems.map((item, index) => {
-                    const hasValue = item.value !== null && item.value !== undefined && Number.isFinite(Number(item.value))
+                    const hasValue =
+                      item.value !== null &&
+                      item.value !== undefined &&
+                      Number.isFinite(Number(item.value))
+
                     const safeValue = hasValue
                       ? Math.min(100, Math.max(0, Number(item.value)))
                       : null
@@ -336,7 +383,7 @@ function ATSReport() {
               </h2>
             </div>
 
-            <div className="grid md:grid-cols-3 gap-5">
+            <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-5">
               <div className={`${surfaceCard} report-card`}>
                 <div className="flex items-center justify-between mb-4">
                   <div className="flex items-center gap-2.5">
@@ -362,6 +409,37 @@ function ATSReport() {
                     ))
                   ) : (
                     <p className="text-xs text-gray-400">No matched keywords returned.</p>
+                  )}
+                </div>
+              </div>
+
+              <div className={`${surfaceCard} report-card`}>
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                      <FaLightbulb />
+                    </span>
+                    <h3 className="font-bold text-sm md:text-base">Partially Matched</h3>
+                  </div>
+                  <span className="text-sm font-bold text-amber-600">
+                    {partialKeywords.length}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {partialKeywords.length > 0 ? (
+                    partialKeywords.map((keyword, idx) => (
+                      <span
+                        key={`${keyword}-${idx}`}
+                        className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-700 text-xs font-medium"
+                      >
+                        {keyword}
+                      </span>
+                    ))
+                  ) : (
+                    <p className="text-xs text-gray-400">
+                      No partially matched keywords.
+                    </p>
                   )}
                 </div>
               </div>
@@ -479,7 +557,9 @@ function ATSReport() {
                         {idx + 1}
                       </span>
                       <p className="text-sm text-gray-600 leading-relaxed">
-                        {typeof item === 'string' ? item : item.recommendation || item.description || item.text || ''}
+                        {typeof item === 'string'
+                          ? item
+                          : item.recommendation || item.description || item.text || ''}
                       </p>
                     </div>
                   ))

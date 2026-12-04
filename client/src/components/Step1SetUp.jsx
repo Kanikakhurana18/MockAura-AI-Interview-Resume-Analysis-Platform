@@ -28,7 +28,6 @@ function Step1SetUp({ onStart }) {
   const navigate = useNavigate()
   const configRef = useRef(null)
   const analysisRef = useRef(null)
-
   const [role, setRole] = useState("")
   const [experience, setExperience] = useState("")
   const [mode, setMode] = useState("Technical")
@@ -210,7 +209,7 @@ function Step1SetUp({ onStart }) {
           <motion.div
             initial={{ opacity: 0, x: -20 }}
             animate={{ opacity: 1, x: 0 }}
-            className="w-full min-w-0 bg-[#211B3A] rounded-[24px] md:rounded-[28px] p-6 sm:p-7 md:p-9 text-white relative overflow-hidden"
+            className="w-full min-w-0 bg-[#211B3A] rounded-3xl md:rounded-[28px] p-6 sm:p-7 md:p-9 text-white relative overflow-hidden"
           >
             <div className="absolute -right-16 -top-16 w-56 h-56 rounded-full bg-[#7657E8] blur-[90px] opacity-50" />
 
@@ -285,7 +284,7 @@ function Step1SetUp({ onStart }) {
             ref={configRef}
             initial={{ opacity: 0, x: 20 }}
             animate={{ opacity: 1, x: 0 }}
-            className="w-full min-w-0 max-w-full scroll-mt-5 bg-white border border-[#EAE5FF] rounded-[24px] md:rounded-[28px] p-5 sm:p-6 md:p-9 shadow-[0_15px_50px_rgba(99,91,255,0.07)]"
+            className="w-full min-w-0 max-w-full scroll-mt-5 bg-white border border-[#EAE5FF] rounded-3xl md:rounded-[28px] p-5 sm:p-6 md:p-9 shadow-[0_15px_50px_rgba(99,91,255,0.07)]"
           >
             <div className="mb-7">
               <p className="text-[#7657E8] text-xs font-semibold mb-2">
@@ -491,7 +490,7 @@ function Step1SetUp({ onStart }) {
                         {projects.map((project, index) => (
                           <span
                             key={index}
-                            className="max-w-full break-words whitespace-normal bg-[#EEE9FF] text-[#7657E8] px-3 py-1.5 rounded-lg text-xs"
+                            className="max-w-full wrap-break-word whitespace-normal bg-[#EEE9FF] text-[#7657E8] px-3 py-1.5 rounded-lg text-xs"
                           >
                             {project}
                           </span>
@@ -509,7 +508,7 @@ function Step1SetUp({ onStart }) {
                         {skills.map((skill, index) => (
                           <span
                             key={index}
-                            className="max-w-full break-words whitespace-normal bg-white border border-[#EAE5FF] text-gray-600 px-3 py-1.5 rounded-lg text-xs"
+                            className="max-w-full wrap-break-word whitespace-normal bg-white border border-[#EAE5FF] text-gray-600 px-3 py-1.5 rounded-lg text-xs"
                           >
                             {skill}
                           </span>
@@ -527,7 +526,7 @@ function Step1SetUp({ onStart }) {
               )}
 
               {error && (
-                <p className="w-full min-w-0 break-words text-sm text-red-500 bg-red-50 rounded-xl p-3">
+                <p className="w-full min-w-0 wrap-break-word text-sm text-red-500 bg-red-50 rounded-xl p-3">
                   {error}
                 </p>
               )}

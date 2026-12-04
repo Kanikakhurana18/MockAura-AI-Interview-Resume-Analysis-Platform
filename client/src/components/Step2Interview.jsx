@@ -20,7 +20,6 @@ import { useNavigate } from "react-router-dom"
 function Step2Interview({ interviewData, onFinish }) {
     const navigate = useNavigate()
     const { interviewId, questions = [], userName } = interviewData || {}
-
     const [hasStarted, setHasStarted] = useState(false)
     const [isIntroPhase, setIsIntroPhase] = useState(true)
     const [isMicOn, setIsMicOn] = useState(true)
@@ -38,6 +37,7 @@ function Step2Interview({ interviewData, onFinish }) {
     const [subtitle, setSubtitle] = useState("")
     const [speechSupported, setSpeechSupported] = useState(true)
     const [answerError, setAnswerError] = useState("")
+    const [isSkipped, setIsSkipped] = useState(false)
 
     const recognitionRef = useRef(null)
     const videoRef = useRef(null)
@@ -50,7 +50,6 @@ function Step2Interview({ interviewData, onFinish }) {
     const isSubmittingRef = useRef(false)
     const isFinishingRef = useRef(false)
     const timeLeftRef = useRef(timeLeft)
-
     const currentQuestion = questions[currentIdx]
     const questionTime = currentQuestion?.timeLimit || 60
     const videoSource = voiceGender === "female" ? femaleVideo : maleVideo
@@ -67,15 +66,12 @@ function Step2Interview({ interviewData, onFinish }) {
 
     const loadVoices = () => {
         const voices = window.speechSynthesis?.getVoices() || []
-
         const femaleVoice = voices.find(v =>
             /heera|zira|hazel|sonia|female|google uk english female/i.test(v.name)
         )
-
         const maleVoice = voices.find(v =>
             /david|mark|guy|ravi|male|google uk english male/i.test(v.name)
         )
-
         const preferredVoice = voiceGender === "female"
             ? femaleVoice
             : maleVoice
@@ -91,7 +87,6 @@ function Step2Interview({ interviewData, onFinish }) {
     useEffect(() => {
         loadVoices()
         window.speechSynthesis?.addEventListener("voiceschanged", loadVoices)
-
         return () => {
             window.speechSynthesis?.removeEventListener("voiceschanged", loadVoices)
         }
@@ -99,12 +94,10 @@ function Step2Interview({ interviewData, onFinish }) {
 
     const stopMic = () => {
         shouldListenRef.current = false
-
         if (restartTimerRef.current) {
             clearTimeout(restartTimerRef.current)
             restartTimerRef.current = null
         }
-
         if (recognitionRef.current && recognitionActiveRef.current) {
             try {
                 recognitionRef.current.stop()
@@ -122,11 +115,8 @@ function Step2Interview({ interviewData, onFinish }) {
             isSubmittingRef.current ||
             isFinishingRef.current
         ) return
-
         shouldListenRef.current = true
-
         if (recognitionActiveRef.current) return
-
         try {
             recognitionRef.current.start()
         } catch (error) {
@@ -142,43 +132,35 @@ function Step2Interview({ interviewData, onFinish }) {
                 resolve()
                 return
             }
-
             stopMic()
             window.speechSynthesis.cancel()
 
             const utterance = new SpeechSynthesisUtterance(
                 text.replace(/,/g, ",...").replace(/\./g, ". ...")
             )
-
             if (selectedVoice) utterance.voice = selectedVoice
-
             utterance.rate = 0.92
             utterance.pitch = voiceGender === "female" ? 1.05 : 0.95
             utterance.volume = 1
-
             utterance.onstart = () => {
                 isAIPlayingRef.current = true
                 setIsAIPlaying(true)
 
                 if (videoRef.current) {
                     videoRef.current.currentTime = 0
-                    videoRef.current.play().catch(() => {})
+                    videoRef.current.play().catch(() => { })
                 }
             }
-
             utterance.onend = () => {
                 isAIPlayingRef.current = false
                 setIsAIPlaying(false)
                 videoRef.current?.pause()
-
                 if (videoRef.current) {
                     videoRef.current.currentTime = 0
                 }
-
                 setSubtitle("")
                 resolve()
             }
-
             utterance.onerror = () => {
                 isAIPlayingRef.current = false
                 setIsAIPlaying(false)
@@ -186,8 +168,9 @@ function Step2Interview({ interviewData, onFinish }) {
                 setSubtitle("")
                 resolve()
             }
-
-            setSubtitle(text)
+            if (!text.startsWith("Your answer has been evaluated.")) {
+                setSubtitle(text)
+            }
             window.speechSynthesis.speak(utterance)
         })
     }
@@ -195,19 +178,16 @@ function Step2Interview({ interviewData, onFinish }) {
     useEffect(() => {
         const SpeechRecognition =
             window.SpeechRecognition || window.webkitSpeechRecognition
-
         if (!SpeechRecognition) {
             setSpeechSupported(false)
             return
         }
-
         const recognition = new SpeechRecognition()
 
         recognition.lang = "en-US"
         recognition.continuous = true
         recognition.interimResults = true
         recognition.maxAlternatives = 1
-
         recognition.onstart = () => {
             recognitionActiveRef.current = true
         }
@@ -215,35 +195,27 @@ function Step2Interview({ interviewData, onFinish }) {
         recognition.onresult = event => {
             let finalTranscript = ""
             let interimTranscript = ""
-
             for (let i = event.resultIndex; i < event.results.length; i++) {
                 const transcript = event.results[i][0].transcript
-
                 if (event.results[i].isFinal) {
                     finalTranscript += transcript
                 } else {
                     interimTranscript += transcript
                 }
             }
-
             if (finalTranscript.trim()) {
                 const currentText = answerRef.current.trim()
                 const newText = finalTranscript.trim()
-
                 const updatedAnswer = currentText
                     ? `${currentText} ${newText}`
                     : newText
-
                 updateAnswer(updatedAnswer)
             }
-
             interimAnswerRef.current = interimTranscript
             setInterimAnswer(interimTranscript)
         }
-
         recognition.onerror = event => {
             console.error("Microphone error:", event.error)
-
             if (
                 event.error === "not-allowed" ||
                 event.error === "service-not-allowed"
@@ -252,10 +224,8 @@ function Step2Interview({ interviewData, onFinish }) {
                 setIsMicOn(false)
             }
         }
-
         recognition.onend = () => {
             recognitionActiveRef.current = false
-
             if (
                 shouldListenRef.current &&
                 !isAIPlayingRef.current &&
@@ -281,22 +251,17 @@ function Step2Interview({ interviewData, onFinish }) {
                 }, 300)
             }
         }
-
         recognitionRef.current = recognition
-
         return () => {
             shouldListenRef.current = false
-
             if (restartTimerRef.current) {
                 clearTimeout(restartTimerRef.current)
             }
-
             try {
                 recognition.abort()
             } catch (error) {
                 console.error(error)
             }
-
             recognitionActiveRef.current = false
             recognitionRef.current = null
         }
@@ -304,49 +269,37 @@ function Step2Interview({ interviewData, onFinish }) {
 
     useEffect(() => {
         if (!hasStarted) return
-
         let cancelled = false
-
         const runInterview = async () => {
             if (isIntroPhase) {
                 await speak(
                     `Hey ${userName || "there"}! Welcome to MockAura AI. I'm Aura, your personal AI interviewer. I'm excited to be your interview partner today.`
                 )
-
                 if (cancelled) return
-
                 await speak(
-                    "Before we begin, take a deep breath and relax. This is your opportunity to showcase your skills, experience, personality and potential. I'll ask you questions based on your background and the role you're preparing for. Just be yourself and express your thoughts naturally. Are you ready? Let's get started. All the best!"
+                    "Before we begin, take a deep breath and relax. This is your opportunity to showcase your skills, experience, personality and potential. I'll ask you questions based on your background and the role you're preparing for. Just be yourself and express your thoughts naturally. Are you ready? Let's get started."
                 )
-
                 if (!cancelled) {
                     setIsIntroPhase(false)
                 }
-            } else if (currentQuestion) {
+            } else if (currentQuestion && !feedback) {
                 await new Promise(resolve => setTimeout(resolve, 800))
-
                 if (cancelled) return
-
                 if (currentIdx === questions.length - 1) {
                     await speak("Alright, this might be a little challenging.")
                 }
-
                 if (cancelled) return
-
                 await speak(`Here's your question: ${currentQuestion.question}`)
-
                 if (!cancelled && isMicOn) {
                     startMic()
                 }
             }
         }
-
         runInterview()
-
         return () => {
             cancelled = true
         }
-    }, [hasStarted, isIntroPhase, currentIdx])
+    }, [hasStarted, isIntroPhase, currentIdx, feedback])
 
     useEffect(() => {
         if (
@@ -356,7 +309,6 @@ function Step2Interview({ interviewData, onFinish }) {
             isSubmitting ||
             feedback
         ) return
-
         const timer = setInterval(() => {
             setTimeLeft(prev => {
                 if (prev <= 1) {
@@ -367,7 +319,6 @@ function Step2Interview({ interviewData, onFinish }) {
                 return prev - 1
             })
         }, 1000)
-
         return () => clearInterval(timer)
     }, [hasStarted, isIntroPhase, currentIdx, isSubmitting, feedback])
 
@@ -399,9 +350,7 @@ function Step2Interview({ interviewData, onFinish }) {
 
     const submitAnswer = async (isAutoSubmit = false) => {
         if (isSubmittingRef.current || feedback || isFinishingRef.current) return
-
         stopMic()
-
         const finalAnswer = [
             answerRef.current,
             interimAnswerRef.current
@@ -409,28 +358,25 @@ function Step2Interview({ interviewData, onFinish }) {
             .filter(Boolean)
             .join(" ")
             .trim()
-
         if (!finalAnswer) {
-            if (isAutoSubmit || timeLeftRef.current <= 0) {
-                setAnswerError("")
-                setFeedback("You did not submit your answer.")
-                return
-            }
+            setIsSkipped(true)
+            setAnswerError("")
+            const skippedMessage = "You did not submit your answer."
 
-            setAnswerError("Please enter or speak your answer before submitting.")
+            setFeedback(skippedMessage)
+
+            await speak(
+                "You did not submit your answer. You can move to the next question."
+            )
             return
         }
-
         answerRef.current = finalAnswer
         interimAnswerRef.current = ""
-
         setAnswer(finalAnswer)
         setInterimAnswer("")
         setAnswerError("")
-
         isSubmittingRef.current = true
         setIsSubmitting(true)
-
         try {
             const result = await axios.post(
                 serverUrl + "/api/interview/submit-answers",
@@ -442,10 +388,12 @@ function Step2Interview({ interviewData, onFinish }) {
                 },
                 { withCredentials: true }
             )
-
-            setFeedback(
+            const evaluationFeedback =
                 result.data.feedback || "Your answer has been evaluated successfully."
-            )
+
+            setIsSkipped(false)
+            setFeedback(evaluationFeedback)
+            await speak(`Your answer has been evaluated. ${evaluationFeedback}`)
         } catch (error) {
             console.error("Submit Answer Error:", error)
 
@@ -461,52 +409,43 @@ function Step2Interview({ interviewData, onFinish }) {
 
     const handleNext = async () => {
         if (isSubmittingRef.current || isFinishingRef.current) return
-
         if (currentIdx + 1 >= questions.length) {
             await finishInterview()
             return
         }
-
         stopMic()
-
         answerRef.current = ""
         interimAnswerRef.current = ""
-
         setAnswer("")
         setInterimAnswer("")
         setAnswerError("")
         setFeedback("")
+        setIsSkipped(false)
         setTimeLeft(questions[currentIdx + 1]?.timeLimit || 60)
 
         await speak("Alright, let's move on to the next question.")
-
         setCurrentIdx(prev => prev + 1)
     }
 
     const finishInterview = async () => {
         if (isFinishingRef.current) return
-
         stopMic()
         setIsMicOn(false)
         isFinishingRef.current = true
         setIsFinishing(true)
-
         try {
             const result = await axios.post(
                 serverUrl + "/api/interview/finish",
-                { interviewId },
-                { withCredentials: true }
+                {interviewId },
+                {withCredentials: true }
             )
-
             onFinish(result.data)
         } catch (error) {
             console.error("Error finishing interview:", error)
-
             alert(
                 error.response?.data?.message ||
                 "Unable to finish interview. Please try again."
             )
-
             isFinishingRef.current = false
             setIsFinishing(false)
         }
@@ -517,17 +456,14 @@ function Step2Interview({ interviewData, onFinish }) {
             shouldListenRef.current = false
             isSubmittingRef.current = false
             isFinishingRef.current = false
-
             if (restartTimerRef.current) {
                 clearTimeout(restartTimerRef.current)
             }
-
             try {
                 recognitionRef.current?.abort()
             } catch (error) {
                 console.error(error)
             }
-
             window.speechSynthesis?.cancel()
             videoRef.current?.pause()
         }
@@ -535,7 +471,7 @@ function Step2Interview({ interviewData, onFinish }) {
 
     return (
         <div className="min-h-dvh h-auto lg:h-dvh w-full overflow-x-hidden overflow-y-auto lg:overflow-hidden bg-[#FAF9FF] flex flex-col px-3 py-2 sm:px-5 sm:py-3">
-            <header className="w-full max-w-[1500px] mx-auto min-h-12 shrink-0 flex items-center justify-between gap-3">
+            <header className="w-full max-w-375 mx-auto min-h-12 shrink-0 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                     <button
                         type="button"
@@ -573,11 +509,11 @@ function Step2Interview({ interviewData, onFinish }) {
                 )}
             </header>
 
-            <main className="w-full max-w-[1500px] mx-auto flex-1 min-h-0 pt-2 pb-3 lg:pb-1">
+            <main className="w-full max-w-375 mx-auto flex-1 min-h-0 pt-2 pb-3 lg:pb-1">
                 <div className="h-auto lg:h-full min-h-0 grid grid-cols-1 grid-rows-[auto_auto] lg:grid-rows-1 lg:grid-cols-[minmax(250px,0.78fr)_minmax(0,1.22fr)] gap-3 sm:gap-4">
 
-                    <section className="min-h-0 bg-white rounded-2xl sm:rounded-[24px] border border-[#EAE5FF] shadow-sm p-2.5 sm:p-4 flex flex-row items-center lg:items-stretch lg:flex-col gap-3">
-                        <div className="relative w-[108px] sm:w-[145px] lg:w-full shrink-0 aspect-square lg:aspect-[5/3] rounded-xl sm:rounded-2xl overflow-hidden bg-[#211B3A]">
+                    <section className="min-h-0 bg-white rounded-2xl sm:rounded-3xl border border-[#EAE5FF] shadow-sm p-2.5 sm:p-4 flex flex-row items-center lg:items-stretch lg:flex-col gap-3">
+                        <div className="relative w-27 sm:w-36.25 lg:w-full shrink-0 aspect-square lg:aspect-5/3 rounded-xl sm:rounded-2xl overflow-hidden bg-[#211B3A]">
                             <video
                                 ref={videoRef}
                                 key={videoSource}
@@ -621,11 +557,10 @@ function Step2Interview({ interviewData, onFinish }) {
                                 <button
                                     onClick={() => setVoiceGender("female")}
                                     disabled={hasStarted}
-                                    className={`rounded-xl border px-2.5 py-2 text-left transition ${
-                                        voiceGender === "female"
-                                            ? "border-[#7657E8] bg-[#F5F1FF]"
-                                            : "border-[#EAE5FF] bg-white"
-                                    } disabled:cursor-not-allowed`}
+                                    className={`rounded-xl border px-2.5 py-2 text-left transition ${voiceGender === "female"
+                                        ? "border-[#7657E8] bg-[#F5F1FF]"
+                                        : "border-[#EAE5FF] bg-white"
+                                        } disabled:cursor-not-allowed`}
                                 >
                                     <div className="flex items-center justify-between gap-1">
                                         <span className="text-xs font-bold text-[#211B3A]">Female</span>
@@ -639,11 +574,10 @@ function Step2Interview({ interviewData, onFinish }) {
                                 <button
                                     onClick={() => setVoiceGender("male")}
                                     disabled={hasStarted}
-                                    className={`rounded-xl border px-2.5 py-2 text-left transition ${
-                                        voiceGender === "male"
-                                            ? "border-[#7657E8] bg-[#F5F1FF]"
-                                            : "border-[#EAE5FF] bg-white"
-                                    } disabled:cursor-not-allowed`}
+                                    className={`rounded-xl border px-2.5 py-2 text-left transition ${voiceGender === "male"
+                                        ? "border-[#7657E8] bg-[#F5F1FF]"
+                                        : "border-[#EAE5FF] bg-white"
+                                        } disabled:cursor-not-allowed`}
                                 >
                                     <div className="flex items-center justify-between gap-1">
                                         <span className="text-xs font-bold text-[#211B3A]">Male</span>
@@ -690,7 +624,7 @@ function Step2Interview({ interviewData, onFinish }) {
                         </div>
                     </section>
 
-                    <section className="min-h-[480px] lg:min-h-0 bg-white rounded-2xl sm:rounded-[24px] border border-[#EAE5FF] shadow-sm p-3 sm:p-5 flex flex-col overflow-hidden">
+                    <section className="min-h-120 lg:min-h-0 bg-white rounded-2xl sm:rounded-3xl border border-[#EAE5FF] shadow-sm p-3 sm:p-5 flex flex-col overflow-hidden">
                         {!hasStarted ? (
                             <div className="flex-1 min-h-0 flex flex-col justify-center max-w-xl mx-auto w-full">
                                 <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-[#F0EBFF] text-[#7657E8] flex items-center justify-center mb-3 sm:mb-5">
@@ -862,7 +796,9 @@ function Step2Interview({ interviewData, onFinish }) {
                                             >
                                                 <div className="flex items-center gap-2 mb-2">
                                                     <FiCheckCircle className="text-[#7657E8]" />
-                                                    <p className="text-sm font-bold text-[#211B3A]">Answer evaluated</p>
+                                                    <p className="text-sm font-bold text-[#211B3A]">
+                                                        {isSkipped ? "Question skipped" : "Answer evaluated"}
+                                                    </p>
                                                 </div>
 
                                                 <p className="text-xs text-[#51466F] leading-relaxed">
@@ -892,7 +828,11 @@ function Step2Interview({ interviewData, onFinish }) {
 
             {hasStarted && (
                 <footer className="shrink-0 min-h-5 flex items-center justify-center gap-1.5 text-[9px] sm:text-[10px] text-[#9B91B8]">
-                    <FiCheckCircle className="text-[#7657E8]" />
+                    {isSkipped ? (
+                        <FiClock className="text-[#7657E8]" />
+                    ) : (
+                        <FiCheckCircle className="text-[#7657E8]" />
+                    )}
                     Your interview progress is being saved securely
                 </footer>
             )}

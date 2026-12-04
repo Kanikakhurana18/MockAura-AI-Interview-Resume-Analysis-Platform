@@ -1,4 +1,3 @@
-
 import React, { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
@@ -8,10 +7,9 @@ import Step3Report from '../components/Step3Report'
 function InterviewReport() {
     const { interviewId } = useParams()
     const navigate = useNavigate()
-
     const [report, setReport] = useState(null)
     const [loading, setLoading] = useState(true)
-    const [idealAnswersLoading, setIdealAnswersLoading] = useState(true)
+    const [idealAnswersLoading, setIdealAnswersLoading] = useState(false)
     const [idealAnswersError, setIdealAnswersError] = useState('')
     const [error, setError] = useState('')
 
@@ -19,14 +17,12 @@ function InterviewReport() {
         let cancelled = false
 
         const fetchReport = async () => {
+            if (!interviewId) {
+                setError('Interview ID is missing')
+                setLoading(false)
+                return
+            }
             try {
-                if (!interviewId) {
-                    setError('Interview ID is missing')
-                    setLoading(false)
-                    setIdealAnswersLoading(false)
-                    return
-                }
-
                 const result = await axios.get(
                     `${serverUrl}/api/interview/report/${interviewId}`,
                     { withCredentials: true }
@@ -36,86 +32,80 @@ function InterviewReport() {
 
                 const reportData = result.data
 
-                const questions = (reportData.questionWiseScore || []).map(
-                    question => ({
-                        ...question,
-                        idealAnswer: ''
-                    })
-                )
+                const questions = (
+                    reportData.questionWiseScore || []
+                ).map(question => ({
+                    ...question,
+                    idealAnswer: question.idealAnswer || ''
+                }))
 
                 setReport({
                     ...reportData,
+                    interviewId,
                     questionWiseScore: questions
                 })
 
-                setLoading(false)
-
-                try {
-                    const response = await axios.post(
-                        `${serverUrl}/api/interview/generate-ideal-answer`,
-                        { interviewId },
-                        { withCredentials: true }
-                    )
-
-                    if (cancelled) return
-
-                    const generatedAnswers = response.data.idealAnswers
-
-                    if (!Array.isArray(generatedAnswers)) {
-                        throw new Error('Invalid ideal answers response')
-                    }
-
-                    const updatedQuestions = questions.map((question, index) => {
-                        const generated = generatedAnswers.find(
-                            item => Number(item.questionIndex) === index
-                        )
-
-                        return {
-                            ...question,
-                            idealAnswer:
-                                typeof generated?.idealAnswer === 'string'
-                                    ? generated.idealAnswer.trim()
-                                    : ''
-                        }
-                    })
-
-                    setReport({
-                        ...reportData,
-                        questionWiseScore: updatedQuestions
-                    })
-
-                    if (updatedQuestions.some(question => !question.idealAnswer)) {
-                        setIdealAnswersError(
-                            'Some ideal answers could not be generated. Please try again.'
-                        )
-                    }
-                } catch (generationError) {
-                    console.error(
-                        'Ideal answers generation failed:',
-                        generationError.response?.data || generationError
-                    )
-
-                    if (!cancelled) {
-                        setIdealAnswersError(
-                            generationError.response?.data?.message ||
-                            generationError.message ||
-                            'Unable to generate ideal answers.'
-                        )
-                    }
-                } finally {
-                    if (!cancelled) {
-                        setIdealAnswersLoading(false)
-                    }
-                }
-            } catch (reportError) {
-                console.error('Report loading failed:', reportError)
+            } catch (err) {
+                console.error('Interview report error:', err)
 
                 if (!cancelled) {
                     setError(
-                        reportError.response?.data?.message ||
+                        err.response?.data?.message ||
                         'Failed to load interview report'
                     )
+                }
+                return
+            } finally {
+                if (!cancelled) {
                     setLoading(false)
+                }
+            }
+
+            if (cancelled) return
+            setIdealAnswersLoading(true)
+            setIdealAnswersError('')
+
+            try {
+                const response = await axios.post(
+                    `${serverUrl}/api/interview/generate-ideal-answer`,
+                    { interviewId },
+                    { withCredentials: true }
+                )
+
+                if (cancelled) return
+
+                const generatedAnswers = response.data.idealAnswers || []
+
+                setReport(prev => ({
+                    ...prev,
+                    questionWiseScore: (prev.questionWiseScore || []).map(
+                        (question, index) => {
+                            const generated = generatedAnswers.find(
+                                item => Number(item.questionIndex) === index
+                            )
+
+                            return {
+                                ...question,
+                                idealAnswer:
+                                    generated?.idealAnswer?.trim() ||
+                                    question.idealAnswer ||
+                                    ''
+                            }
+                        }
+                    )
+                }))
+
+            } catch (err) {
+                console.error('Ideal Answer Error:', err)
+
+                if (!cancelled) {
+                    setIdealAnswersError(
+                        err.response?.data?.message ||
+                        'Unable to generate ideal answers. Please try again.'
+                    )
+                }
+            } finally {
+                if (!cancelled) {
                     setIdealAnswersLoading(false)
                 }
             }
@@ -145,7 +135,9 @@ function InterviewReport() {
         return (
             <div className="min-h-screen bg-[#FAF9FF] flex flex-col items-center justify-center gap-4 px-4">
                 <div className="bg-white border border-[#EAE5FF] rounded-2xl p-8 text-center shadow-sm max-w-md w-full">
-                    <p className="text-[#E65B75] font-medium mb-5">{error}</p>
+                    <p className="text-[#E65B75] font-medium mb-5">
+                        {error}
+                    </p>
                     <button
                         onClick={() => navigate('/history')}
                         className="px-5 py-3 bg-[#7657E8] hover:bg-[#6546D6] text-white rounded-xl font-semibold transition"

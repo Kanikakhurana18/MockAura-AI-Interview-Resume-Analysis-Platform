@@ -1,4 +1,3 @@
-
 import React, { useEffect, useMemo, useState } from "react"
 import axios from "axios"
 import { motion, AnimatePresence } from "motion/react"
@@ -100,15 +99,11 @@ const formatDate = date => {
 
 const toInputDate = date => {
   if (!date) return ""
-
   const parsed = new Date(date)
-
   if (Number.isNaN(parsed.getTime())) return ""
-
   const year = parsed.getFullYear()
   const month = String(parsed.getMonth() + 1).padStart(2, "0")
   const day = String(parsed.getDate()).padStart(2, "0")
-
   return `${year}-${month}-${day}`
 }
 
@@ -244,7 +239,7 @@ const ApplicationColumn = ({
   const config = statusConfig[status]
 
   return (
-    <div className="flex w-[285px] shrink-0 flex-col">
+    <div className="flex w-71.25 shrink-0 flex-col">
       <div className="mb-3 flex items-center justify-between px-1">
         <div className="flex items-center gap-2">
           <span className={`h-2.5 w-2.5 rounded-full ${config.color}`} />
@@ -263,7 +258,7 @@ const ApplicationColumn = ({
 
       <div
         ref={setNodeRef}
-        className={`flex min-h-[390px] flex-1 flex-col gap-3 rounded-2xl border p-3 transition-colors ${
+        className={`flex min-h-97.5 flex-1 flex-col gap-3 rounded-2xl border p-3 transition-colors ${
           isOver
             ? "border-[#A58CF4] bg-[#F1ECFF]"
             : "border-[#EEEAF7] bg-[#F7F5FC]"
@@ -279,7 +274,7 @@ const ApplicationColumn = ({
             />
           ))
         ) : (
-          <div className={`flex min-h-[150px] flex-1 flex-col items-center justify-center rounded-xl border border-dashed ${
+          <div className={`flex min-h-37.5 flex-1 flex-col items-center justify-center rounded-xl border border-dashed ${
             isOver
               ? "border-[#A58CF4] bg-white"
               : "border-[#DDD6EE]"
@@ -506,9 +501,7 @@ const ApplicationTracker = () => {
           : item
       )
     )
-
     setMovingId(id)
-
     try {
       await axios.put(
         `${API}/application/update/${id}`,
@@ -530,7 +523,6 @@ const ApplicationTracker = () => {
     const dragged = applications.find(
       item => item._id === event.active.id
     )
-
     setActiveApplication(dragged || null)
   }
 
@@ -538,9 +530,7 @@ const ApplicationTracker = () => {
     setActiveApplication(null)
 
     const { active, over } = event
-
     if (!over) return
-
     const application = applications.find(
       item => item._id === active.id
     )
@@ -788,7 +778,7 @@ const ApplicationTracker = () => {
 
                   <DragOverlay>
                     {activeApplication ? (
-                      <div className="w-[270px] rotate-2 rounded-xl border border-[#CFC1F7] bg-white p-4 shadow-2xl">
+                      <div className="w-67.5 rotate-2 rounded-xl border border-[#CFC1F7] bg-white p-4 shadow-2xl">
                         <div className="flex items-center gap-3">
                           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#F1ECFF] text-[#7657E8]">
                             <FaBuilding />

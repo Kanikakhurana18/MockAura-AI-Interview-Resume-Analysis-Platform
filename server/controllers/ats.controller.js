@@ -1,2380 +1,1212 @@
-import fs from "fs"
+import fs from "fs/promises"
+import path from "path"
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs"
 import mammoth from "mammoth"
-import { askAi } from "../services/openRouter.services.js"
+import { askAi } from "../services/gemini.services.js"
+import { fileURLToPath, pathToFileURL } from "url"
 
-const clamp = value => Math.max(0, Math.min(100, Math.round(Number(value) || 0)))
+const MAX_FILE_SIZE = 10 * 1024 * 1024
 
-const normalize = value => String(value || "")
-    .toLowerCase()
-    .replace(/c\+\+/g, " cpp ")
-    .replace(/c#/g, " csharp ")
-    .replace(/&/g, " and ")
-    .replace(/[^a-z0-9+#.]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
+const normalize = (value = "") =>
+    String(value)
+        .toLowerCase()
+        .replace(/&/g, " and ")
+        .replace(/[^a-z0-9+#.]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
 
-const contains = (text, terms) => {
-    const source = ` ${normalize(text)} `
+const cleanText = (value = "") =>
+    String(value)
+        .replace(/\r/g, "\n")
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
 
-    return terms.some(term => {
-        const keyword = normalize(term)
-        return keyword && source.includes(` ${keyword} `)
-    })
+const safeArray = value => Array.isArray(value) ? value : []
+
+const safeScore = value => {
+    const score = Number(value)
+    return Number.isFinite(score)
+        ? Math.max(0, Math.min(100, score))
+        : 0
 }
 
-const unique = values => [...new Set(values)]
+const uniqueStrings = (items, limit = 8) => {
+    const seen = new Set()
 
-const cleanExtractedText = text => String(text || "")
-    .replace(/\r/g, "\n")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .split("\n")
-    .map(line => line.trim())
-    .filter(Boolean)
-    .join("\n")
-    .trim()
+    return safeArray(items)
+        .map(item => {
+            if (typeof item === "string") return item.trim()
 
-const extractPdfPageText = async page => {
-    const content = await page.getTextContent()
+            if (item && typeof item === "object") {
+                return String(
+                    item.recommendation ||
+                    item.description ||
+                    item.text ||
+                    ""
+                ).trim()
+            }
 
-    const items = content.items
-        .filter(item => item.str && item.str.trim())
-        .map(item => ({
-            text: item.str.trim(),
-            x: item.transform?.[4] || 0,
-            y: item.transform?.[5] || 0
-        }))
-        .sort((a, b) => {
-            if (Math.abs(b.y - a.y) > 2.5) return b.y - a.y
-            return a.x - b.x
+            return ""
         })
-
-    const lines = []
-
-    for (const item of items) {
-        let line = lines.find(entry => Math.abs(entry.y - item.y) <= 2.5)
-
-        if (!line) {
-            line = { y: item.y, items: [] }
-            lines.push(line)
-        }
-
-        line.items.push(item)
-    }
-
-    return lines
-        .sort((a, b) => b.y - a.y)
-        .map(line => line.items
-            .sort((a, b) => a.x - b.x)
-            .map(item => item.text)
-            .join(" ")
-        )
-        .join("\n")
-}
-
-const extractResumeText = async file => {
-    const extension = (file.originalname || "").split(".").pop().toLowerCase()
-
-    if (extension === "pdf") {
-        const data = new Uint8Array(fs.readFileSync(file.path))
-        const pdf = await pdfjsLib.getDocument({ data }).promise
-        const pages = []
-
-        for (let i = 1; i <= pdf.numPages; i++) {
-            const page = await pdf.getPage(i)
-            pages.push(await extractPdfPageText(page))
-        }
-
-        return {
-            text: cleanExtractedText(pages.join("\n")),
-            pages: pdf.numPages
-        }
-    }
-
-    if (extension === "docx") {
-        const result = await mammoth.extractRawText({ path: file.path })
-
-        return {
-            text: cleanExtractedText(result.value),
-            pages: null
-        }
-    }
-
-    throw new Error("Only PDF and DOCX resumes are supported.")
+        .filter(item => {
+            const key = normalize(item)
+            if (!key || seen.has(key)) return false
+            seen.add(key)
+            return true
+        })
+        .slice(0, limit)
 }
 
 const parseAIJson = response => {
-    let content = response
-
     if (typeof response === "object" && response !== null) {
-        content =
-            response.content ||
-            response.message?.content ||
-            response.choices?.[0]?.message?.content ||
-            response.output_text
+        if (response.choices?.[0]?.message?.content) {
+            response = response.choices[0].message.content
+        } else if (response.content) {
+            response = response.content
+        } else {
+            return response
+        }
     }
 
-    if (typeof content !== "string" || !content.trim()) {
-        throw new Error("Empty AI response")
-    }
-
-    const cleaned = content
+    const text = String(response || "")
         .replace(/```json/gi, "")
         .replace(/```/g, "")
         .trim()
 
-    const start = cleaned.indexOf("{")
-    const end = cleaned.lastIndexOf("}")
+    const start = text.indexOf("{")
+    const end = text.lastIndexOf("}")
 
-    if (start === -1 || end === -1) {
-        throw new Error("Invalid AI JSON response")
+    if (start === -1 || end === -1 || end < start) {
+        throw new Error("AI returned an invalid JSON response")
     }
 
-    return JSON.parse(cleaned.slice(start, end + 1))
+    return JSON.parse(text.slice(start, end + 1))
 }
 
-const sectionHeadings = {
-    "Professional Summary": [
-        "professional summary",
-        "career summary",
-        "summary",
-        "objective",
-        "profile"
-    ],
-    Skills: [
-        "technical skills",
-        "key skills",
-        "skills",
-        "technologies",
-        "technical expertise"
-    ],
-    "Work Experience": [
-        "work experience",
-        "professional experience",
-        "experience",
-        "internships",
-        "internship experience",
-        "employment history"
-    ],
-    Projects: [
-        "personal projects",
-        "academic projects",
-        "projects",
-        "project experience",
-        "key projects"
-    ],
-    Education: [
-        "education",
-        "academic background",
-        "academic qualifications"
-    ],
-    Certifications: [
-        "certifications",
-        "certificates",
-        "courses"
-    ],
-    Achievements: [
-        "achievements",
-        "awards",
-        "accomplishments"
-    ]
+const extractPdfText = async buffer => {
+    const standardFontDataUrl = pathToFileURL(
+        path.resolve(
+            path.dirname(fileURLToPath(import.meta.url)),
+            "../../node_modules/pdfjs-dist/standard_fonts/"
+        ) + path.sep
+    ).href
+
+    const pdf = await pdfjsLib.getDocument({
+        data: new Uint8Array(buffer),
+        useSystemFonts: true,
+        standardFontDataUrl
+    }).promise
+
+    const pages = []
+
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        const page = await pdf.getPage(pageNumber)
+        const content = await page.getTextContent()
+        const lines = new Map()
+
+        for (const item of content.items) {
+            if (!item.str?.trim()) continue
+
+            const y = Math.round(item.transform?.[5] || 0)
+            const x = item.transform?.[4] || 0
+
+            if (!lines.has(y)) lines.set(y, [])
+
+            lines.get(y).push({
+                x,
+                text: item.str.trim()
+            })
+        }
+
+        const pageLines = [...lines.entries()]
+            .sort((a, b) => b[0] - a[0])
+            .map(([, items]) =>
+                items
+                    .sort((a, b) => a.x - b.x)
+                    .map(item => item.text)
+                    .join(" ")
+            )
+
+        pages.push(pageLines.join("\n"))
+    }
+
+    return cleanText(pages.join("\n\n"))
 }
 
-const getHeading = line => {
-    const cleaned = line
-        .replace(/^[•▪●◦\-–—\s]+/, "")
-        .replace(/\*\*/g, "")
-        .trim()
+const extractResumeText = async file => {
+    if (!file) throw new Error("Please upload your resume")
 
-    const heading = cleaned
-        .replace(/[:|]+$/, "")
-        .trim()
-        .toLowerCase()
-
-    const matched = Object.entries(sectionHeadings).find(([, names]) =>
-        names.includes(heading)
-    )
-
-    if (matched) {
-        return {
-            section: matched[0],
-            remainder: ""
-        }
+    if (file.size > MAX_FILE_SIZE) {
+        throw new Error("Resume file must be smaller than 10 MB")
     }
 
-    const colonIndex = cleaned.indexOf(":")
+    const extension = path.extname(file.originalname || "").toLowerCase()
+    let buffer = file.buffer
 
-    if (colonIndex > 0) {
-        const possibleHeading = cleaned
-            .slice(0, colonIndex)
-            .trim()
-            .toLowerCase()
-
-        const inlineMatch = Object.entries(sectionHeadings).find(([, names]) =>
-            names.includes(possibleHeading)
-        )
-
-        if (inlineMatch) {
-            return {
-                section: inlineMatch[0],
-                remainder: cleaned.slice(colonIndex + 1).trim()
-            }
-        }
+    if (!buffer && file.path) {
+        buffer = await fs.readFile(file.path)
     }
 
-    return null
-}
-
-const getResumeSections = text => {
-    const result = Object.fromEntries(
-        Object.keys(sectionHeadings).map(key => [key, ""])
-    )
-
-    result.Other = ""
-
-    const lines = String(text || "")
-        .replace(/\r/g, "\n")
-        .split("\n")
-        .map(line => line.trim())
-        .filter(Boolean)
-
-    let current = "Other"
-
-    for (const line of lines) {
-        const heading = getHeading(line)
-
-        if (heading) {
-            current = heading.section
-
-            if (heading.remainder) {
-                result[current] += `${heading.remainder}\n`
-            }
-
-            continue
-        }
-
-        result[current] += `${line}\n`
+    if (!buffer) {
+        throw new Error("Unable to read the uploaded resume")
     }
 
-    return Object.fromEntries(
-        Object.entries(result).map(([key, value]) => [
-            key,
-            value.trim()
-        ])
-    )
-}
-
-const detectSections = text => {
-    const sections = getResumeSections(text)
-
-    const names = [
-        "Contact Information",
-        "Professional Summary",
-        "Skills",
-        "Work Experience",
-        "Projects",
-        "Education",
-        "Certifications"
-    ]
-
-    return names.map(name => {
-        let found
-
-        if (name === "Contact Information") {
-            found =
-                /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(text) ||
-                /(?:\+?\d[\d\s().-]{7,}\d)/.test(text)
-        } else {
-            found = Boolean(sections[name]?.trim())
-        }
-
-        return {
-            name,
-            found,
-            details: found
-                ? `${name} information detected.`
-                : `${name} section not clearly detected.`
-        }
-    })
-}
-
-const cleanJDLine = line => String(line || "")
-    .replace(/<[^>]*>/g, " ")
-    .replace(/&#xA0;|&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "and")
-    .replace(/\*\*/g, "")
-    .replace(/^[•▪●◦\-–—\s]+/, "")
-    .trim()
-
-const classifyJDHeading = line => {
-    const value = cleanJDLine(line)
-
-    const preferred = /^(nice to have|preferred qualifications|preferred skills|preferred requirements|bonus points|good to have|desirable qualifications|preferred|bonus)\s*:?\s*(.*)$/i
-
-    const required = /^(minimum requirements|requirements|what we are looking for|what you'll need|qualifications|basic qualifications|required qualifications|required skills|must have)\s*:?\s*(.*)$/i
-
-    const responsibilities = /^(what you will do|what you'll do|responsibilities|key responsibilities|your responsibilities|what you'll make an impact|your impact|the role|about the role|job responsibilities)\s*:?\s*(.*)$/i
-
-    const other = /^(about us|about this position|about this role|what you'll gain|benefits|equal opportunity employer|create a job alert|apply for this job)\s*:?\s*(.*)$/i
-
-    let match = value.match(preferred)
-
-    if (match) {
-        return { type: "preferred", remainder: match[2] || "" }
+    if (extension === ".pdf") {
+        return extractPdfText(buffer)
     }
 
-    match = value.match(required)
-
-    if (match) {
-        return { type: "required", remainder: match[2] || "" }
+    if (extension === ".docx") {
+        const result = await mammoth.extractRawText({ buffer })
+        return cleanText(result.value)
     }
 
-    match = value.match(responsibilities)
-
-    if (match) {
-        return { type: "responsibilities", remainder: match[2] || "" }
-    }
-
-    match = value.match(other)
-
-    if (match) {
-        return { type: "other", remainder: match[2] || "" }
-    }
-
-    return null
-}
-
-const extractJDSections = description => {
-    const result = {
-        required: [],
-        preferred: [],
-        responsibilities: [],
-        all: []
-    }
-
-    let active = "other"
-
-    const lines = String(description || "")
-        .replace(/\r/g, "\n")
-        .split("\n")
-        .map(cleanJDLine)
-        .filter(Boolean)
-
-    for (const line of lines) {
-        const heading = classifyJDHeading(line)
-
-        if (heading) {
-            active = heading.type
-
-            if (heading.remainder) {
-                result[active]?.push(heading.remainder)
-            }
-
-            continue
-        }
-
-        result.all.push(line)
-
-        if (active === "required") {
-            result.required.push(line)
-        } else if (active === "preferred") {
-            result.preferred.push(line)
-        } else if (active === "responsibilities") {
-            result.responsibilities.push(line)
-        }
-    }
-
-    return {
-        required: result.required.join(" "),
-        preferred: result.preferred.join(" "),
-        responsibilities: result.responsibilities.join(" "),
-        all: result.all.join(" ")
-    }
-}
-
-const isProductAnalyticsRole = jd => {
-    const text = normalize(jd)
-
-    return (
-        text.includes("product management") ||
-        text.includes("product analytics") ||
-        text.includes("user behaviour") ||
-        text.includes("user behavior")
-    )
-}
-
-const canonicalGroups = {
-    "Analytical and Problem Solving": [
-        "analytical skills",
-        "analytical and problem solving skills",
-        "analytical thinking",
-        "problem solving",
-        "problem solving skills",
-        "analytical ability"
-    ],
-    "Product Curiosity": [
-        "product curiosity",
-        "curiosity about products",
-        "how products work",
-        "how people use them",
-        "product thinking"
-    ],
-    "Data Analysis Tools": [
-        "excel",
-        "microsoft excel",
-        "google sheets",
-        "spreadsheets",
-        "data analysis tools",
-        "data analysis",
-        "data visualization",
-        "data visualisation"
-    ],
-    "SQL and Python": [
-        "sql",
-        "python",
-        "sql and python",
-        "python and sql"
-    ],
-    "AI and Generative AI": [
-        "artificial intelligence",
-        "generative ai",
-        "ai",
-        "ai powered products",
-        "large language models",
-        "llm"
-    ],
-    Communication: [
-        "communication",
-        "communication skills",
-        "explain findings clearly",
-        "clear communication",
-        "written communication",
-        "verbal communication"
-    ],
-    "Ownership and Attention to Detail": [
-        "ownership",
-        "take ownership",
-        "detail oriented",
-        "detail oriented approach",
-        "organised",
-        "organized",
-        "self driven",
-        "self driven approach"
-    ],
-    "Product Analytics and User Behaviour": [
-        "product analytics",
-        "user behaviour",
-        "user behavior",
-        "usage patterns",
-        "user interactions",
-        "adoption trends",
-        "product performance"
-    ],
-    "Product Metrics and Evaluation": [
-        "product metrics",
-        "user engagement",
-        "response quality",
-        "task completion",
-        "product effectiveness",
-        "measure product effectiveness"
-    ],
-    "Product Discovery and Prioritisation": [
-        "product discovery",
-        "requirements gathering",
-        "feature analysis",
-        "competitive research",
-        "product prioritisation",
-        "product prioritization",
-        "prioritisation",
-        "prioritization"
-    ],
-    "Web Frameworks": [
-        "web frameworks",
-        "web framework",
-        "web technologies",
-        "web development frameworks"
-    ],
-    "Cloud Platforms": [
-        "cloud platforms",
-        "cloud platform",
-        "cloud computing",
-        "aws",
-        "gcp",
-        "azure"
-    ],
-    "Agile Development Practices": [
-        "agile",
-        "agile development practices",
-        "agile methodologies",
-        "scrum"
-    ],
-    "Programming Language Proficiency": [
-        "programming language",
-        "programming languages",
-        "proficiency in at least one language",
-        "proficiency in at least one programming language"
-    ],
-    "Data Structures and Algorithms": [
-        "data structures",
-        "algorithms",
-        "data structures and algorithms",
-        "dsa"
-    ],
-    "Software Development Principles": [
-        "software development principles",
-        "software development",
-        "software engineering principles"
-    ],
-    "Bachelor's Degree in Computer Science or Related Field": [
-        "bachelor degree",
-        "bachelors degree",
-        "bachelor of technology",
-        "computer science degree",
-        "computer science engineering",
-        "related degree"
-    ],
-    "Prior Internship": [
-        "prior internship",
-        "internship experience",
-        "previous internship"
-    ],
-    "Personal Projects": [
-        "personal projects",
-        "projects on github",
-        "github projects",
-        "personal project"
-    ],
-    Teamwork: [
-        "teamwork",
-        "teamwork skills",
-        "team collaboration",
-        "collaboration"
-    ]
-}
-
-const canonical = value => {
-    const key = normalize(value)
-
-    for (const [name, variants] of Object.entries(canonicalGroups)) {
-        if (
-            normalize(name) === key ||
-            variants.some(item => normalize(item) === key)
-        ) {
-            return name
-        }
-    }
-
-    return String(value || "").trim()
-}
-
-const addUnique = (output, keyword) => {
-    if (!keyword) return
-
-    const value = canonical(keyword)
-
-    if (!output.some(item => normalize(item) === normalize(value))) {
-        output.push(value)
-    }
-}
-
-const extractProductRequirements = (requiredText, responsibilityText) => {
-    const required = normalize(requiredText)
-    const responsibilities = normalize(responsibilityText)
-
-    const requiredRules = [
-        [
-            "Analytical and Problem Solving",
-            ["analytical", "problem solving", "problem-solving"]
-        ],
-        [
-            "Product Curiosity",
-            ["curiosity", "how products work", "how people use them"]
-        ],
-        [
-            "Data Analysis Tools",
-            ["excel", "google sheets", "spreadsheets", "data analysis", "data visualisation", "data visualization"]
-        ],
-        [
-            "SQL and Python",
-            ["sql", "python"]
-        ],
-        [
-            "AI and Generative AI",
-            ["artificial intelligence", "generative ai", "interest in ai", "ai powered products"]
-        ],
-        [
-            "Communication",
-            ["communication", "explain findings clearly"]
-        ],
-        [
-            "Ownership and Attention to Detail",
-            ["ownership", "detail oriented", "organised", "organized", "self driven"]
-        ]
-    ]
-
-    const output = []
-
-    for (const [name, terms] of requiredRules) {
-        if (terms.some(term => required.includes(normalize(term)))) {
-            addUnique(output, name)
-        }
-    }
-
-    const roleRules = [
-        [
-            "Product Analytics and User Behaviour",
-            ["product analytics", "user behaviour", "user behavior", "usage patterns", "user interactions", "adoption trends"]
-        ],
-        [
-            "Product Metrics and Evaluation",
-            ["product metrics", "user engagement", "response quality", "task completion", "product effectiveness"]
-        ],
-        [
-            "Product Discovery and Prioritisation",
-            ["product discovery", "requirements gathering", "feature analysis", "competitive research", "prioritisation", "prioritization"]
-        ]
-    ]
-
-    for (const [name, terms] of roleRules) {
-        if (terms.some(term => responsibilities.includes(normalize(term)))) {
-            addUnique(output, name)
-        }
-    }
-
-    return output
-}
-
-const extractGenericRequirements = (text, aiItems = [], type = "required") => {
-    const source = normalize(text)
-    const output = []
-
-    const rules = type === "preferred"
-        ? [
-            ["Web Frameworks", ["web frameworks", "web framework", "web technologies"]],
-            ["Cloud Platforms", ["cloud platforms", "cloud platform", "cloud computing", "aws", "gcp", "azure"]],
-            ["AI and Generative AI", ["ai/ml", "generative ai", "artificial intelligence tools", "machine learning tools"]],
-            ["Agile Development Practices", ["agile", "scrum"]],
-            ["Prior Internship", ["prior internship", "internship experience"]],
-            ["Personal Projects", ["personal projects", "projects on github", "github projects"]]
-        ]
-        : [
-            ["Programming Language Proficiency", ["programming language", "proficiency in at least one language"]],
-            ["Data Structures and Algorithms", ["data structures", "algorithms", "dsa"]],
-            ["Software Development Principles", ["software development", "software engineering principles"]],
-            ["Bachelor's Degree in Computer Science or Related Field", ["bachelor", "b.tech", "btech", "computer science", "related degree"]],
-            ["Analytical and Problem Solving", ["analytical", "problem solving"]],
-            ["Communication", ["communication skills", "communication"]],
-            ["Teamwork", ["teamwork", "collaboration"]]
-        ]
-
-    for (const [name, terms] of rules) {
-        if (terms.some(term => source.includes(normalize(term)))) {
-            addUnique(output, name)
-        }
-    }
-
-    for (const item of aiItems) {
-        const keyword = typeof item === "string"
-            ? item
-            : item?.keyword || item?.name
-
-        if (!keyword) continue
-
-        const normalizedKeyword = canonical(keyword)
-
-        const known = Object.keys(canonicalGroups).find(
-            name => normalize(name) === normalize(normalizedKeyword)
-        )
-
-        if (known && source.includes(normalize(keyword))) {
-            addUnique(output, known)
-        }
-    }
-
-    return output
-}
-
-const matchRequirement = (keyword, resume, sections) => {
-    const all = `${resume} ${sections.Skills || ""}`
-    const work = sections["Work Experience"] || ""
-    const projects = sections.Projects || ""
-    const summary = sections["Professional Summary"] || ""
-
-    const result = (matched, evidence = "") => ({
-        keyword,
-        matched,
-        evidence,
-        matchType: matched ? "evidence" : "missing"
-    })
-
-    switch (keyword) {
-        case "Analytical and Problem Solving":
-        case "Problem Solving":
-            return result(
-                contains(all, [
-                    "analytical",
-                    "problem solving",
-                    "problem-solving",
-                    "leetcode",
-                    "debugging",
-                    "troubleshooting",
-                    "150+",
-                    "data structures and algorithms"
-                ]),
-                "Analytical skills, problem-solving evidence or coding practice"
-            )
-
-        case "Product Curiosity":
-            return result(
-                contains(summary, [
-                    "interest in product",
-                    "product analytics",
-                    "user experience",
-                    "how products work",
-                    "product development"
-                ]) ||
-                contains(all, [
-                    "product management",
-                    "product analytics",
-                    "user experience"
-                ]),
-                "Product interest or user experience mentioned in the resume"
-            )
-
-        case "Data Analysis Tools": {
-            const found = [
-                "excel",
-                "microsoft excel",
-                "google sheets",
-                "data analysis",
-                "data visualization",
-                "data visualisation",
-                "spreadsheets"
-            ].filter(term => contains(all, [term]))
-
-            return result(found.length > 0, found.join(", "))
-        }
-
-        case "SQL and Python": {
-            const found = ["sql", "python"].filter(
-                term => contains(all, [term])
-            )
-
-            return result(found.length > 0, found.join(", "))
-        }
-
-        case "AI and Generative AI":
-        case "AI/ML Tools": {
-            const found = [
-                "generative ai",
-                "artificial intelligence",
-                "machine learning",
-                "langchain",
-                "rag",
-                "llm",
-                "openrouter",
-                "semantic search",
-                "prompt engineering",
-                "ai powered"
-            ].filter(term => contains(all, [term]))
-
-            return result(found.length > 0, found.join(", "))
-        }
-
-        case "Communication":
-            return result(
-                contains(all, [
-                    "communication skills",
-                    "communication",
-                    "presentation",
-                    "presented",
-                    "public speaking",
-                    "extempore",
-                    "explaining findings"
-                ]),
-                "Communication, presentation or public-speaking evidence"
-            )
-
-        case "Ownership and Attention to Detail":
-            return result(
-                contains(all, [
-                    "ownership",
-                    "self driven",
-                    "self-driven",
-                    "detail oriented",
-                    "detail-oriented",
-                    "attention to detail",
-                    "independently",
-                    "independent"
-                ]),
-                "Ownership, self-driven work or attention-to-detail evidence"
-            )
-
-        case "Product Analytics and User Behaviour":
-            return result(
-                contains(`${projects} ${work}`, [
-                    "user behaviour",
-                    "user behavior",
-                    "user interactions",
-                    "usage patterns",
-                    "adoption trends",
-                    "user analytics",
-                    "product analytics",
-                    "user activity",
-                    "user engagement"
-                ]),
-                "Explicit product usage or user behaviour analysis"
-            )
-
-        case "Product Metrics and Evaluation":
-            return result(
-                contains(`${projects} ${work}`, [
-                    "product metrics",
-                    "user engagement",
-                    "task completion",
-                    "response quality",
-                    "success rate",
-                    "performance metrics",
-                    "evaluated responses",
-                    "measured performance",
-                    "feedback"
-                ]),
-                "Product metrics, evaluation or feedback evidence"
-            )
-
-        case "Product Discovery and Prioritisation":
-            return result(
-                contains(`${projects} ${work}`, [
-                    "product discovery",
-                    "requirements gathering",
-                    "feature prioritization",
-                    "feature prioritisation",
-                    "prioritized features",
-                    "prioritised features",
-                    "competitive research",
-                    "product roadmap",
-                    "feature analysis"
-                ]),
-                "Product discovery, requirements or prioritisation evidence"
-            )
-
-        case "Programming Language Proficiency": {
-            const found = [
-                "python",
-                "javascript",
-                "java",
-                "cpp",
-                "typescript",
-                "c"
-            ].filter(term => contains(all, [term]))
-
-            return result(found.length > 0, found.join(", "))
-        }
-
-        case "Data Structures and Algorithms":
-            return result(
-                contains(all, [
-                    "data structures",
-                    "algorithms",
-                    "dsa",
-                    "leetcode",
-                    "coding problems"
-                ]),
-                "Data structures, algorithms or coding practice"
-            )
-
-        case "Software Development Principles":
-            return result(
-                contains(all, [
-                    "software development",
-                    "software engineering",
-                    "object oriented programming",
-                    "oop",
-                    "application development",
-                    "full stack",
-                    "modular architecture"
-                ]),
-                "Software development or engineering evidence"
-            )
-
-        case "Bachelor's Degree in Computer Science or Related Field": {
-            const degree = contains(all, [
-                "bachelor",
-                "b tech",
-                "btech",
-                "b e",
-                "undergraduate",
-                "b.sc",
-                "bca"
-            ])
-
-            const field = contains(all, [
-                "computer science",
-                "computer engineering",
-                "information technology",
-                "software engineering"
-            ])
-
-            return result(degree && field, "Relevant degree and field detected")
-        }
-
-        case "Web Frameworks": {
-            const found = [
-                "react",
-                "node.js",
-                "express",
-                "angular",
-                "vue",
-                "spring boot",
-                "django",
-                "flask"
-            ].filter(term => contains(all, [term]))
-
-            return result(found.length > 0, found.join(", "))
-        }
-
-        case "Cloud Platforms": {
-            const found = [
-                "aws",
-                "amazon web services",
-                "gcp",
-                "google cloud platform",
-                "azure",
-                "microsoft azure"
-            ].filter(term => contains(all, [term]))
-
-            return result(found.length > 0, found.join(", "))
-        }
-
-        case "Prior Internship":
-            return result(
-                contains(work || all, ["intern", "internship", "interned"]),
-                "Internship experience"
-            )
-
-        case "Personal Projects":
-            return result(
-                Boolean(projects.trim()) ||
-                contains(all, ["personal projects", "academic projects"]),
-                "Projects section or project entries detected"
-            )
-
-        case "Agile Development Practices":
-            return result(
-                contains(all, ["agile", "scrum", "sprint", "kanban"]),
-                "Agile or Scrum evidence"
-            )
-
-        case "Teamwork":
-            return result(
-                contains(all, [
-                    "teamwork",
-                    "collaborated",
-                    "collaboration",
-                    "team member",
-                    "cross functional"
-                ]),
-                "Teamwork or collaboration evidence"
-            )
-
-        default: {
-            const matched = contains(all, [keyword])
-            return result(matched, matched ? keyword : "")
-        }
-    }
-}
-
-const calculateMatch = items => {
-    if (!items.length) return null
-
-    return clamp(
-        items.filter(item => item.matched).length / items.length * 100
-    )
-}
-
-const calculateExperience = (sections, productRole, testingRole) => {
-    const text = normalize(sections["Work Experience"] || "")
-
-    if (!text) return 20
-
-    const internship = contains(text, [
-        "intern",
-        "internship",
-        "interned"
-    ])
-
-    const development = contains(text, [
-        "developed",
-        "built",
-        "implemented",
-        "designed",
-        "integrated",
-        "application",
-        "software",
-        "api",
-        "react",
-        "node.js",
-        "backend",
-        "frontend"
-    ])
-
-    const productEvidence = contains(text, [
-        "user analytics",
-        "product analytics",
-        "user behaviour",
-        "user behavior",
-        "product metrics",
-        "user engagement",
-        "data analysis",
-        "data visualization",
-        "data visualisation",
-        "usage patterns",
-        "product insights",
-        "adoption trends",
-        "user interactions",
-        "task completion",
-        "response quality"
-    ])
-
-    const testingEvidence = contains(text, [
-        "api testing",
-        "postman",
-        "thunder client",
-        "functional testing",
-        "test cases",
-        "validation"
-    ])
-
-    if (productRole) {
-        if (internship && productEvidence) return 90
-        if (productEvidence && development) return 85
-        if (productEvidence) return 75
-        if (internship && development) return 65
-        if (internship) return 55
-        if (development) return 45
-        return 30
-    }
-
-    if (testingRole) {
-        if (internship && development && testingEvidence) return 90
-        if (internship && development) return 75
-        if (development && testingEvidence) return 70
-        if (internship) return 55
-        return 35
-    }
-
-    if (internship && development) return 85
-    if (development) return 70
-    if (internship) return 55
-
-    return 30
-}
-
-const calculateProjects = (projectText, productRole, testingRole) => {
-    const text = normalize(projectText)
-
-    if (!text) return 20
-
-    const implementation = contains(text, [
-        "developed",
-        "built",
-        "implemented",
-        "created",
-        "designed",
-        "integrated",
-        "engineered"
-    ])
-
-    const technologies = [
-        "react",
-        "node.js",
-        "express",
-        "mongodb",
-        "rest api",
-        "rest apis",
-        "javascript",
-        "typescript",
-        "python",
-        "java",
-        "sql",
-        "firebase",
-        "redux",
-        "langchain",
-        "rag",
-        "openrouter"
-    ].filter(term => contains(text, [term])).length
-
-    if (productRole) {
-        const aiProduct = contains(text, [
-            "ai powered",
-            "ai-powered",
-            "llm",
-            "rag",
-            "conversational ai",
-            "chatbot",
-            "ai generated",
-            "ai-generated"
-        ])
-
-        const userFeatures = contains(text, [
-            "user interactions",
-            "user experience",
-            "user workflows",
-            "customer interactions",
-            "feedback",
-            "progress tracking",
-            "interview history",
-            "payment tracking",
-            "automated reminders",
-            "customer management"
-        ])
-
-        const productAnalytics = contains(text, [
-            "product analytics",
-            "user analytics",
-            "usage patterns",
-            "user behaviour",
-            "user behavior",
-            "user engagement",
-            "adoption trends",
-            "user activity",
-            "interaction analysis"
-        ])
-
-        const metricsAndEvaluation = contains(text, [
-            "engagement metrics",
-            "task completion",
-            "response quality",
-            "success rate",
-            "performance metrics",
-            "evaluated responses",
-            "measured performance",
-            "completion rate",
-            "user feedback analysis"
-        ])
-
-        const dataAnalysis = contains(text, [
-            "data analysis",
-            "data analytics",
-            "data visualization",
-            "data visualisation",
-            "analytical insights",
-            "insight generation"
-        ])
-
-        const productDiscovery = contains(text, [
-            "requirements gathering",
-            "feature prioritization",
-            "feature prioritisation",
-            "product discovery",
-            "competitive research",
-            "product roadmap",
-            "feature analysis"
-        ])
-
-        let score = 25
-
-        if (implementation) score += 10
-        if (technologies >= 3) score += 5
-        if (aiProduct) score += 15
-        if (userFeatures) score += 10
-        if (dataAnalysis) score += 10
-        if (productAnalytics) score += 15
-        if (metricsAndEvaluation) score += 10
-        if (productDiscovery) score += 10
-
-        return clamp(score)
-    }
-
-    if (testingRole) {
-        const testing = contains(text, [
-            "postman",
-            "thunder client",
-            "api testing",
-            "tested api",
-            "endpoint validation",
-            "functional testing"
-        ])
-
-        if (implementation && testing) return 85
-        if (implementation && technologies >= 3) return 70
-
-        return 55
-    }
-
-    if (implementation && technologies >= 5) return 90
-    if (implementation && technologies >= 3) return 85
-    if (technologies >= 3) return 75
-
-    return 60
-}
-
-const calculateEducation = (resume, education) => {
-    const text = normalize(`${resume} ${education}`)
-
-    const degree = contains(text, [
-        "bachelor",
-        "b tech",
-        "btech",
-        "b e",
-        "undergraduate",
-        "bca",
-        "b.sc"
-    ])
-
-    const field = contains(text, [
-        "computer science",
-        "computer engineering",
-        "information technology"
-    ])
-
-    if (degree && field) return 100
-    if (degree || field) return 75
-
-    return 40
-}
-
-const calculateReadability = (resume, sections) => {
-    const count = sections.filter(item => item.found).length
-    const sectionScore = count / sections.length * 70
-    const lengthScore = resume.length >= 500 ? 20 : resume.length / 25
-    const contactScore = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(resume)
-        ? 10
-        : 0
-
-    return clamp(sectionScore + lengthScore + contactScore)
-}
-
-const getSoftSkills = resume => [
-    {
-        keyword: "Problem Solving",
-        matched: contains(resume, [
-            "problem solving",
-            "problem-solving",
-            "leetcode",
-            "debugging",
-            "troubleshooting",
-            "150+"
-        ])
-    },
-    {
-        keyword: "Teamwork",
-        matched: contains(resume, [
-            "teamwork",
-            "collaborated",
-            "collaboration",
-            "team member",
-            "cross functional"
-        ])
-    },
-    {
-        keyword: "Communication",
-        matched: contains(resume, [
-            "communication skills",
-            "presentation",
-            "presented",
-            "public speaking",
-            "extempore"
-        ])
-    }
-]
-
-const getStrengths = (resume, required, preferred) => {
-    const strengths = []
-
-    const technologies = [
-        "React",
-        "Node.js",
-        "Express",
-        "REST APIs"
-    ].filter(term => contains(resume, [term]))
-
-    if (technologies.length >= 2) {
-        strengths.push(
-            `Hands-on development experience with ${technologies.join(", ")}.`
-        )
-    }
-
-    const dataTools = [
-        "Python",
-        "SQL",
-        "Excel",
-        "Google Sheets",
-        "Data Analysis",
-        "Data Visualization"
-    ].filter(term => contains(resume, [term]))
-
-    if (dataTools.length) {
-        strengths.push(
-            `Relevant data and analytical skills include ${dataTools.join(", ")}.`
-        )
-    }
-
-    const aiTools = [
-        "LangChain",
-        "RAG",
-        "LLM",
-        "OpenRouter",
-        "Generative AI",
-        "Semantic Search",
-        "Prompt Engineering"
-    ].filter(term => contains(resume, [term]))
-
-    if (aiTools.length) {
-        strengths.push(
-            `Practical exposure to AI technologies including ${aiTools.join(", ")}.`
-        )
-    }
-
-    if (contains(resume, ["product analytics", "user experience", "product development"])) {
-        strengths.push(
-            "Your resume demonstrates an interest in product development and user experience."
-        )
-    }
-
-    if (contains(resume, ["intern", "internship"])) {
-        strengths.push(
-            "Prior internship experience provides exposure to professional work environments."
-        )
-    }
-
-    if (contains(resume, ["github", "gssoc", "open source"])) {
-        strengths.push(
-            "GitHub or open-source participation adds evidence of technical initiative."
-        )
-    }
-
-    const matched = [...required, ...preferred]
-        .filter(item => item.matched)
-        .map(item => item.keyword)
-
-    if (matched.length) {
-        strengths.push(
-            `Relevant matched requirements include ${matched.slice(0, 4).join(", ")}.`
-        )
-    }
-
-    return unique(strengths).slice(0, 6)
-}
-
-const getSuggestions = (missingRequired, missingPreferred, softSkills, productRole) => {
-    const suggestions = []
-
-    for (const item of missingRequired) {
-        if (item === "Analytical and Problem Solving") {
-            suggestions.push(
-                "Highlight examples where you analysed a problem, identified a pattern and reached a practical conclusion."
-            )
-        }
-
-        if (item === "Product Curiosity") {
-            suggestions.push(
-                "Make your interest in product development, user experience and improving digital products more visible in your summary or projects."
-            )
-        }
-
-        if (item === "Data Analysis Tools") {
-            suggestions.push(
-                "Mention practical use of Excel, Google Sheets or data visualisation tools, including the type of analysis you performed."
-            )
-        }
-
-        if (item === "SQL and Python") {
-            suggestions.push(
-                "Show how you used SQL or Python to work with data in a project or practical assignment."
-            )
-        }
-
-        if (item === "AI and Generative AI") {
-            suggestions.push(
-                "Explain your specific contribution to AI or Generative AI workflows, including the tools and methods used."
-            )
-        }
-
-        if (item === "Communication") {
-            suggestions.push(
-                "Include a genuine example of presenting findings, explaining technical work or communicating recommendations."
-            )
-        }
-
-        if (item === "Ownership and Attention to Detail") {
-            suggestions.push(
-                "Highlight a project or internship task where you independently took responsibility and carefully validated the result."
-            )
-        }
-    }
-
-    if (productRole) {
-        if (missingRequired.includes("Product Analytics and User Behaviour")) {
-            suggestions.push(
-                "Your resume does not clearly demonstrate user behaviour analysis. If you have analysed user interactions or usage patterns, describe the findings."
-            )
-        }
-
-        if (missingRequired.includes("Product Metrics and Evaluation")) {
-            suggestions.push(
-                "Include genuine examples of evaluating product effectiveness, response quality, engagement or task completion."
-            )
-        }
-
-        if (missingRequired.includes("Product Discovery and Prioritisation")) {
-            suggestions.push(
-                "If you have participated in requirements gathering, feature analysis or prioritisation, describe your specific contribution."
-            )
-        }
-    }
-
-    for (const item of missingPreferred) {
-        if (item === "Cloud Platforms") {
-            suggestions.push(
-                "Cloud platform experience is not evident. Mention AWS, GCP or Azure only if you have genuinely used them."
-            )
-        }
-
-        if (item === "Agile Development Practices") {
-            suggestions.push(
-                "Mention Agile or Scrum workflows only if you have genuinely participated in them."
-            )
-        }
-
-        if (item === "Web Frameworks") {
-            suggestions.push(
-                "Mention the web frameworks you have used and the features you implemented with them."
-            )
-        }
-
-        if (item === "Prior Internship") {
-            suggestions.push(
-                "Add relevant internship experience with your responsibilities and technical contributions."
-            )
-        }
-
-        if (item === "Personal Projects") {
-            suggestions.push(
-                "Include relevant personal projects with their technologies and your individual contribution."
-            )
-        }
-    }
-
-    const missingTeamwork = softSkills.find(
-        item => item.keyword === "Teamwork" && !item.matched
-    )
-
-    if (missingTeamwork) {
-        suggestions.push(
-            "If your internships or projects involved collaboration, describe your specific contribution to the team."
-        )
-    }
-
-    return unique(suggestions).slice(0, 6)
+    throw new Error("Only PDF and DOCX resume files are supported")
 }
 
 
-const stopWords = new Set([
-    "the", "and", "for", "with", "from", "using", "used", "into",
-    "that", "this", "their", "your", "have", "has", "had", "was",
-    "were", "are", "been", "being", "its", "our", "they", "them",
-    "which", "while", "where", "when", "what", "how", "who",
-    "to", "of", "in", "on", "at", "by", "as", "an", "a",
-    "is", "it", "or", "be", "through", "across", "also",
-    "developed", "built", "created", "engineered", "implemented",
-    "integrated", "designed", "constructed", "utilized",
-    "utilizing", "made", "worked", "helped", "performed",
-    "provided", "delivered", "users", "user", "application",
-    "project", "alongside", "leveraging", "leveraged",
-    "features", "feature", "enabling", "specific"
-])
-
-const normalizeBulletWords = text => String(text || "")
-    .toLowerCase()
-    .replace(/c\+\+/g, " cpp ")
-    .replace(/c#/g, " csharp ")
-    .replace(/&/g, " and ")
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-
-const meaningfulWords = text => normalizeBulletWords(text)
-    .split(" ")
-    .filter(word => word.length > 2 && !stopWords.has(word))
-
-
-
-const getBulletEvidenceContext = (resume, original) => {
-    const sections = getResumeSections(resume)
-
-    const allowedSections = [
-        sections["Work Experience"],
-        sections.Projects
-    ].filter(Boolean)
-
-    const targetWords = [...new Set(meaningfulWords(original))]
-    const target = normalizeBulletWords(original)
-
-    let bestMatch = null
-    let bestScore = 0
-
-    for (const section of allowedSections) {
-        const lines = section
-            .split("\n")
-            .map(line => line.trim())
-            .filter(Boolean)
-
-        for (let i = 0; i < lines.length; i++) {
-            const normalizedLine = normalizeBulletWords(lines[i])
-            const lineWords = new Set(meaningfulWords(lines[i]))
-
-            const common = targetWords.filter(word => lineWords.has(word))
-            const coverage = common.length / Math.max(1, targetWords.length)
-
-            const exactMatch =
-                normalizedLine.includes(target) ||
-                target.includes(normalizedLine)
-
-            const score = exactMatch ? 1 : coverage
-
-            if (score > bestScore) {
-                bestScore = score
-
-                bestMatch = {
-                    found: exactMatch || (
-                        common.length >= 2 && coverage >= 0.35
-                    ),
-                    context: lines.slice(
-                        Math.max(0, i - 2),
-                        Math.min(lines.length, i + 4)
-                    ).join("\n"),
-                    section
-                }
-            }
-        }
-    }
-
-    return bestMatch?.found
-        ? bestMatch
-        : {
-            found: false,
-            context: "",
-            section: ""
-        }
+const COMMON_EQUIVALENTS = {
+    javascript: ["ecmascript"],
+    python: ["python 3", "python programming"],
+    "rest api": ["rest apis", "restful api", "restful apis"],
+    "api development": ["api design", "rest api development"],
+    "machine learning": ["machine-learning"],
+    "artificial intelligence": ["artificial-intelligence"],
+    "natural language processing": ["natural-language-processing"],
+    "large language models": ["large language model"],
+    "retrieval augmented generation": ["retrieval-augmented-generation"],
+    "microsoft excel": ["excel"],
+    "microsoft powerpoint": ["powerpoint"],
+    "microsoft word": ["ms word"],
+    "customer support": ["customer service"],
+    "talent acquisition": ["recruitment"],
+    "data analytics": ["data analysis"],
+    "problem solving": ["problem-solving"],
+    "team collaboration": ["teamwork"]
 }
 
+const hasPhrase = (source, phrase) => {
+    const normalizedSource = ` ${normalize(source)} `
+    const normalizedPhrase = normalize(phrase)
 
+    return normalizedPhrase
+        ? normalizedSource.includes(` ${normalizedPhrase} `)
+        : false
+}
 
+const findEvidence = (resumeText, evidence) => {
+    if (!evidence || !resumeText) return false
 
-const getBulletSuggestions = async (resume, jd) => {
-    const sections = getResumeSections(resume)
+    const normalizedResume = normalize(resumeText)
+    const normalizedEvidence = normalize(evidence)
 
-    const experience = sections["Work Experience"] || ""
-    const projects = sections.Projects || ""
+    if (normalizedEvidence.length < 3) return false
 
-    const eligibleContent = [
-        experience ? `WORK EXPERIENCE:\n${experience}` : "",
-        projects ? `PROJECTS:\n${projects}` : ""
-    ].filter(Boolean).join("\n\n")
+    return normalizedResume.includes(normalizedEvidence)
+}
 
-    if (eligibleContent.replace(/\s/g, "").length < 100) {
-        return []
+const isSkillsOnlyEvidence = (evidence, sections) => {
+    if (!evidence || !hasPhrase(sections.skills, evidence)) {
+        return false
     }
 
-    const response = await askAi([
+    const nonSkillsContent = Object.entries(sections)
+        .filter(([key]) => key !== "skills")
+        .map(([, value]) => value)
+        .join("\n")
+
+    return !hasPhrase(nonSkillsContent, evidence)
+}
+
+const extractRequirements = async jobDescription => {
+    const messages = [
         {
             role: "system",
-            content: `You are a strict evidence-based resume editor.
+            content: `You are an expert ATS job description analyzer for all industries and career fields.
+
+Extract clear, atomic and independently assessable requirements from the supplied job description.
+
+Rules:
+1. Identify the actual job title and job domain.
+2. Separate mandatory requirements from preferred qualifications.
+3. Extract skills, tools, technologies, responsibilities, experience, education, business capabilities and domain knowledge only when stated or clearly required.
+4. Each requirement must contain exactly one independently assessable skill or capability.
+5. Split combined requirements into separate requirements.
+6. Do not invent requirements.
+7. Avoid generic qualities such as hardworking, passionate and dedicated.
+8. Include experience and education requirements only when explicitly stated.
+9. Do not duplicate requirements.
+10. Keep names concise and specific.
+11. Classify a qualification as preferred when it is not clearly mandatory.
+12. Identify relevant requirements for technical, sales, marketing, finance, HR, operations, customer service, management, healthcare, education, design, legal and other professional roles.
+13. Do not add programming requirements to non-technical roles unless explicitly required.
+14. Do not add business requirements to technical roles unless relevant to the job description.
+15. Do not treat every responsibility as a separate skill.
+16. Preserve the employer's actual meaning.
+17. Identify relevant industry knowledge and role-specific tools.
+18. Return no more than 20 required and 15 preferred requirements.
+19. If no preferred requirements are stated, return an empty array.
+20. Use categories that accurately describe each requirement.
 
 Return valid JSON only:
 {
-  "bulletSuggestions": [
+  "role": "job title",
+  "jobDomain": "industry or domain",
+  "requiredRequirements": [
     {
-      "original": "Exact existing resume bullet",
-      "improved": "Improved resume bullet",
-      "reason": "Explain the actual wording improvement"
+      "name": "requirement name",
+      "importance": "high",
+      "category": "technical"
     }
-  ]
+  ],
+  "preferredRequirements": [
+    {
+      "name": "requirement name",
+      "importance": "medium",
+      "category": "technical"
+    }
+  ],
+  "minimumYears": 0,
+  "educationRequirement": "",
+  "seniority": "entry level"
 }
 
-Generate up to 4 suggestions. Return fewer when fewer genuine improvements exist.
-
-STRICT RULES:
-- Select original bullets only from Work Experience or Projects.
-- Copy each original bullet accurately.
-- Preserve the exact factual meaning of the original.
-- Improve sentence structure, clarity, action verbs and readability.
-- You may combine facts only when they belong to the same project or internship.
-- Do not add inferred outcomes or benefits.
-- Do not claim enhanced, improved, increased, reduced, optimized or boosted results unless explicitly supported by the resume.
-- Do not invent efficiency, engagement, accuracy, performance, revenue, user behaviour or business impact.
-- Do not add automated workflows unless the resume explicitly describes the automation.
-- Do not add technologies, responsibilities, metrics or achievements that are not supported.
-- Do not force job description keywords into bullets.
-- Do not make synonym-only changes.
-- Keep improved bullets concise and professional.
-- The reason must describe the actual wording improvement only. Never make unsupported claims about relevance to the target role.
-- Return an empty array if no meaningful, factually safe rewrite is possible.`
+Categories: technical, soft_skill, experience, education, responsibility, business, tool, domain_knowledge.`
         },
         {
             role: "user",
-            content: `JOB DESCRIPTION:\n${jd.slice(0, 7000)}\n\nRESUME EXPERIENCE AND PROJECTS:\n${eligibleContent.slice(0, 12000)}`
+            content: `Analyze this job description:\n\n${jobDescription}`
         }
-    ])
-
-    const parsed = parseAIJson(response)
-
-    const bullets = Array.isArray(parsed.bulletSuggestions)
-        ? parsed.bulletSuggestions
-        : []
-
-    console.log("ATS BULLET DEBUG: AI suggestions received:", bullets.length)
-
-    const accepted = []
-    const seen = new Set()
-
-    const unsupportedTools = [
-        "aws", "gcp", "azure", "junit", "selenium",
-        "playwright", "docker", "kubernetes", "spring boot",
-        "postgresql", "oracle", "tensorflow", "pytorch",
-        "scikit learn"
     ]
 
-    const getNumbers = text =>
-        String(text).match(/\d+(?:\.\d+)?%?/g) || []
+    const parsed = parseAIJson(await askAi(messages))
 
-    const unsupportedClaims = [
-        /\b(?:increased|boosted|reduced|decreased|improved|enhanced|optimized|optimised)\s+(?:revenue|conversion|retention|engagement|accuracy|efficiency|productivity|performance|scalability|customer interaction|information retrieval)\b/i,
-        /\b(?:resulting in|leading to|achieved|delivered)\s+\d+(?:\.\d+)?%?\b/i,
-        /\bautomated workflows?\b/i,
-        /\befficient(?:ly)?\b/i,
-        /\bseamless(?:ly)?\b/i
-    ]
+    const cleanRequirements = items => {
+        const seen = new Set()
 
-    for (const item of bullets) {
-        const original = String(item.original || "").trim()
-        const improved = String(item.improved || "").trim()
+        return safeArray(items)
+            .map(item => ({
+                name: String(
+                    typeof item === "string" ? item : item?.name || ""
+                ).trim(),
+                importance: typeof item === "object" && item !== null
+                    ? String(item.importance || "medium")
+                    : "medium",
+                category: typeof item === "object" && item !== null
+                    ? String(item.category || "responsibility")
+                    : "responsibility"
+            }))
+            .filter(item => {
+                const key = normalize(item.name)
 
-        if (!original || !improved) continue
-        if (original.length < 25 || improved.length < 25) continue
+                if (!key || seen.has(key)) return false
 
-        const originalNormalized = normalizeBulletWords(original)
-        const improvedNormalized = normalizeBulletWords(improved)
-
-        if (
-            originalNormalized === improvedNormalized ||
-            seen.has(originalNormalized)
-        ) continue
-
-        const evidence = getBulletEvidenceContext(resume, original)
-
-        if (!evidence.found) {
-            console.log("ATS BULLET REJECTED: Original bullet not found")
-            continue
-        }
-
-        const evidenceText = `${evidence.section}\n${evidence.context}`
-
-        const originalWords = new Set(meaningfulWords(original))
-        const improvedWords = new Set(meaningfulWords(improved))
-        const evidenceWords = new Set(meaningfulWords(evidenceText))
-
-        const addedWords = [...improvedWords].filter(
-            word => !originalWords.has(word)
-        )
-
-        const removedWords = [...originalWords].filter(
-            word => !improvedWords.has(word)
-        )
-
-        if (!addedWords.length || !removedWords.length) continue
-
-        const unsupportedAddedWords = addedWords.filter(word =>
-    !evidenceWords.has(word) &&
-    ![
-        "effectively",
-        "clearly",
-        "efficiently",
-        "structured",
-        "reusable",
-        "maintainable",
-        "maintainability",
-        "professional",
-        "responsive",
-        "integrated",
-        "developed",
-        "implemented",
-        "designed",
-        "created",
-        "built",
-        "using",
-        "across",
-        "within",
-        "while",
-        "through"
-    ].includes(word)
-)
-
-if (unsupportedAddedWords.length > 3) {
-    console.log(
-        "ATS BULLET REJECTED: Unsupported added terms",
-        unsupportedAddedWords
-    )
-    continue
-}
-
-        const intersection = [...originalWords].filter(
-            word => improvedWords.has(word)
-        ).length
-
-        const union = new Set([
-            ...originalWords,
-            ...improvedWords
-        ]).size
-
-        const similarity = union ? intersection / union : 1
-
-        if (similarity > 0.92) continue
-
-        const oldNumbers = getNumbers(original)
-        const newNumbers = getNumbers(improved)
-
-        if (newNumbers.some(number => !oldNumbers.includes(number))) {
-            console.log("ATS BULLET REJECTED: Unsupported numbers")
-            continue
-        }
-
-        const hasUnsupportedTool = unsupportedTools.some(tool =>
-            contains(improved, [tool]) &&
-            !contains(evidenceText, [tool])
-        )
-
-        if (hasUnsupportedTool) {
-            console.log("ATS BULLET REJECTED: Unsupported technology")
-            continue
-        }
-
-        const hasUnsupportedClaim = unsupportedClaims.some(pattern =>
-            pattern.test(improved) && !pattern.test(evidenceText)
-        )
-
-        if (hasUnsupportedClaim) {
-            console.log("ATS BULLET REJECTED: Unsupported impact claim")
-            continue
-        }
-
-        seen.add(originalNormalized)
-
-        accepted.push({
-            original,
-            improved,
-            reason: String(item.reason || "").trim() ||
-                "Improves clarity and sentence structure while preserving the original experience."
-        })
-
-        if (accepted.length === 4) break
+                seen.add(key)
+                return true
+            })
     }
 
-    if (!accepted.length) {
-    console.log("ATS BULLET REVIEW DEBUG: No suggestions to review")
-    return []
+    const requiredRequirements = cleanRequirements(
+        parsed.requiredRequirements
+    )
+
+    const requiredNames = new Set(
+        requiredRequirements.map(item => normalize(item.name))
+    )
+
+    const preferredRequirements = cleanRequirements(
+        parsed.preferredRequirements
+    ).filter(item => !requiredNames.has(normalize(item.name)))
+
+    return {
+        role: String(parsed.role || "Target Role").trim(),
+        jobDomain: String(parsed.jobDomain || "General").trim(),
+        requiredRequirements: requiredRequirements.slice(0, 20),
+        preferredRequirements: preferredRequirements.slice(0, 15),
+        minimumYears: Math.max(0, Number(parsed.minimumYears) || 0),
+        educationRequirement: String(parsed.educationRequirement || ""),
+        seniority: String(parsed.seniority || "Not specified")
+    }
 }
 
-try {
-    const reviewInput = accepted.map(item => {
-        const evidence = getBulletEvidenceContext(resume, item.original)
+const evaluateRequirements = async (
+    requirements,
+    resumeText,
+    sections
+) => {
+    if (!requirements.length) return []
 
-        return {
-            original: item.original,
-            improved: item.improved,
-            sourceSection: evidence.section,
-            sourceContext: evidence.context
-        }
-    })
-
-    const reviewResponse = await askAi([
+    const messages = [
         {
             role: "system",
-            content: `You are a strict professional resume editor.
+            content: `You are a strict, evidence-based resume evaluator for every professional industry.
 
-Review the suggested resume bullet rewrites and return only genuinely useful improvements.
+Evaluate each job requirement against the supplied resume.
+
+Status definitions:
+- matched: The resume clearly demonstrates the complete requirement with direct evidence.
+- partial: The resume demonstrates related, transferable or incomplete capability, or mentions the skill without proving practical use.
+- missing: The resume provides no relevant evidence.
 
 Rules:
-1. Preserve the exact original meaning and all factual details.
-2. Do not invent skills, tools, responsibilities, metrics, results or achievements.
-3. Do not make synonym-only changes.
-4. Improve actual sentence structure, clarity, conciseness or professional wording.
-5. The improved sentence must sound natural and grammatically correct.
-6. Reject a suggestion if the original sentence is already good and does not need improvement.
-7. Reject awkward constructions such as "provide users with understanding".
-8. Do not change a sentence just to make it look different.
-9. Use the source context only to verify facts, not to add new claims.
-10. Return fewer suggestions if necessary. Returning an empty array is acceptable.
-
-Example of a bad rewrite:
-Original: "Integrated AI-generated business insights to help users understand payment status."
-Bad: "Integrated AI-generated business insights to provide users with understanding of payment status."
-
-Example of a bad rewrite:
-Original: "Improved frontend maintainability by organizing interface elements into reusable components."
-Bad: "Enhanced frontend maintainability by structuring interface elements into reusable components."
+1. Use only information explicitly present in the resume.
+2. Never infer a skill from a job title or unrelated project.
+3. Do not mark loosely related skills as matched.
+4. Evidence must be an exact continuous excerpt from the resume.
+5. Evidence must directly support the requirement.
+6. If evidence is insufficient, use an empty evidence string and mark missing.
+7. A related technology is not automatically equivalent to a requested technology.
+8. Do not assume production experience from an academic or personal project.
+9. Do not assume a project has real users unless stated.
+10. Return exactly one result for every requirement.
+11. Never invent evidence.
+12. Evaluate the actual job domain.
+13. Evaluate technical and non-technical capabilities fairly.
+14. Transferable skills may be partial when genuinely relevant.
+15. A skill appearing only in a skills list should normally be partial, not matched.
+16. Do not treat education as professional experience.
+17. Do not treat a course as work experience.
+18. Do not treat a responsibility as proven merely because a similar job title appears.
+19. For sales, evaluate relevant sales, negotiation, lead generation, CRM and business development evidence when required.
+20. For HR, evaluate recruitment, onboarding, employee relations and HR operations evidence when required.
+21. For finance, evaluate accounting, financial analysis, reporting and relevant tools when required.
+22. For marketing, evaluate campaigns, content, analytics, SEO and marketing tools when required.
+23. For technical jobs, evaluate relevant programming, systems, tools and project evidence.
+24. Do not penalize a candidate for skills unrelated to the target role.
+25. Keep reasons concise and specific.
 
 Return valid JSON only:
 {
-  "bulletSuggestions": [
+  "matches": [
     {
-      "original": "Exact original sentence",
-      "improved": "Genuinely improved sentence",
-      "reason": "Specific explanation of what was improved"
+      "requirement": "requirement name",
+      "status": "matched",
+      "evidence": "exact excerpt from resume",
+      "reason": "short explanation"
     }
   ]
 }`
         },
         {
             role: "user",
-            content: JSON.stringify({
-                jobDescription: jd,
-                suggestions: reviewInput
-            })
+            content: `JOB REQUIREMENTS:\n${JSON.stringify(requirements)}\n\nRESUME SECTIONS:\n${JSON.stringify(sections)}\n\nFULL RESUME:\n${resumeText}`
         }
-    ])
+    ]
 
-    const reviewData = parseAIJson(reviewResponse)
-    const reviewedSuggestions = Array.isArray(reviewData?.bulletSuggestions)
-        ? reviewData.bulletSuggestions
-        : []
+    const parsed = parseAIJson(await askAi(messages))
+    const aiMatches = safeArray(parsed.matches)
 
-    const acceptedByOriginal = new Map(
-        accepted.map(item => [
-            normalizeBulletWords(item.original),
-            item
+    return requirements.map(requirement => {
+        const aiMatch = aiMatches.find(item =>
+            normalize(item.requirement) === normalize(requirement.name)
+        )
+
+        if (!aiMatch) {
+            return {
+                ...requirement,
+                status: "missing",
+                evidence: "",
+                reason: "No clear supporting evidence was identified."
+            }
+        }
+
+        const evidence = String(aiMatch.evidence || "").trim()
+        const evidenceIsValid = findEvidence(resumeText, evidence)
+        const requestedStatus = String(aiMatch.status || "").toLowerCase()
+
+        let status = evidenceIsValid &&
+            ["matched", "partial"].includes(requestedStatus)
+            ? requestedStatus
+            : "missing"
+
+        if (
+            status === "matched" &&
+            isSkillsOnlyEvidence(evidence, sections)
+        ) {
+            status = "partial"
+        }
+
+        return {
+            ...requirement,
+            status,
+            evidence: evidenceIsValid ? evidence : "",
+            reason: evidenceIsValid
+                ? String(aiMatch.reason || "")
+                : "No verifiable resume evidence was found."
+        }
+    })
+}
+
+const calculateMatchScore = matches => {
+    if (!matches.length) return null
+
+    const total = matches.reduce((score, item) => {
+        if (item.status === "matched") return score + 1
+        if (item.status === "partial") return score + 0.5
+        return score
+    }, 0)
+
+    return Math.round((total / matches.length) * 100)
+}
+
+const getSections = resumeText => {
+    const sections = {
+        summary: [],
+        skills: [],
+        experience: [],
+        projects: [],
+        education: [],
+        certifications: [],
+        achievements: [],
+        other: []
+    }
+
+    const headingGroups = {
+        summary: [
+            "summary", "professional summary", "profile",
+            "career objective", "objective", "about me",
+            "professional profile", "career summary"
+        ],
+        skills: [
+            "skills", "technical skills", "core skills",
+            "key skills", "technologies", "technical expertise",
+            "key competencies", "areas of expertise",
+            "core competencies", "skills and abilities"
+        ],
+        experience: [
+            "experience", "work experience",
+            "professional experience", "employment history",
+            "internship", "internships", "work history",
+            "professional background", "career experience"
+        ],
+        projects: [
+            "projects", "personal projects", "academic projects",
+            "key projects", "project experience", "selected projects",
+            "portfolio", "case studies"
+        ],
+        education: [
+            "education", "academic background",
+            "academic qualifications", "qualifications",
+            "educational background"
+        ],
+        certifications: [
+            "certifications", "certificates", "licenses",
+            "courses", "professional development", "training"
+        ],
+        achievements: [
+            "achievements", "awards", "accomplishments",
+            "publications", "extracurricular activities",
+            "activities", "leadership", "volunteer experience",
+            "volunteering", "honors", "interests"
+        ]
+    }
+
+    const headingMap = new Map()
+
+    for (const [section, names] of Object.entries(headingGroups)) {
+        for (const name of names) {
+            headingMap.set(normalize(name), section)
+        }
+    }
+
+    let currentSection = "other"
+
+    for (const rawLine of resumeText.split("\n")) {
+        const line = rawLine.trim()
+        if (!line) continue
+
+        const heading = normalize(
+            line
+                .replace(/^[\d.\s•●▪◦‣\-|]+/, "")
+                .replace(/[•●▪◦‣\-|:]+$/g, "")
+        )
+
+        const matchedSection = headingMap.get(heading)
+
+        if (matchedSection) {
+            currentSection = matchedSection
+            continue
+        }
+
+        sections[currentSection].push(line)
+    }
+
+    return Object.fromEntries(
+        Object.entries(sections).map(([key, value]) => [
+            key,
+            value.join("\n")
         ])
     )
-
-    const finalSuggestions = []
-    const finalSeen = new Set()
-
-    for (const item of reviewedSuggestions) {
-        const original = String(item.original || "").trim()
-        const improved = String(item.improved || "").trim()
-        const key = normalizeBulletWords(original)
-
-        const sourceItem = acceptedByOriginal.get(key)
-
-        if (!sourceItem || finalSeen.has(key)) continue
-        if (improved.length < 25) continue
-        if (normalizeBulletWords(improved) === normalizeBulletWords(sourceItem.original)) continue
-
-        if (/provide users with understanding/i.test(improved)) continue
-
-        const originalWords = new Set(meaningfulWords(sourceItem.original))
-        const improvedWords = new Set(meaningfulWords(improved))
-
-        const addedWords = [...improvedWords].filter(word => !originalWords.has(word))
-        const removedWords = [...originalWords].filter(word => !improvedWords.has(word))
-
-        if (!addedWords.length || !removedWords.length) continue
-
-        const intersection = [...originalWords].filter(word => improvedWords.has(word)).length
-        const union = new Set([...originalWords, ...improvedWords]).size
-        const similarity = intersection / Math.max(1, union)
-
-        if (similarity > 0.92) continue
-
-        const evidence = getBulletEvidenceContext(resume, sourceItem.original)
-        const evidenceText = `${sourceItem.original}\n${evidence.section}\n${evidence.context}`
-
-        const originalNumbers = getNumbers(sourceItem.original)
-
-        if (getNumbers(improved).some(number => !originalNumbers.includes(number))) {
-            continue
-        }
-
-        if (
-            unsupportedTools.some(tool =>
-                contains(improved, [tool]) && !contains(evidenceText, [tool])
-            )
-        ) {
-            continue
-        }
-
-        if (
-            unsupportedClaims.some(pattern => {
-                pattern.lastIndex = 0
-                const appearsInImproved = pattern.test(improved)
-
-                pattern.lastIndex = 0
-                const appearsInEvidence = pattern.test(evidenceText)
-
-                return appearsInImproved && !appearsInEvidence
-            })
-        ) {
-            continue
-        }
-
-        finalSeen.add(key)
-
-        finalSuggestions.push({
-            original: sourceItem.original,
-            improved,
-            reason: String(item.reason || "").trim() ||
-                "Improves clarity and sentence structure while preserving the original experience."
-        })
-
-        if (finalSuggestions.length === 4) break
-    }
-
-    console.log("ATS BULLET REVIEW DEBUG:", {
-    generated: accepted.length,
-    reviewed: reviewedSuggestions.length,
-    finalAccepted: finalSuggestions.length
-})
-
-if (!finalSuggestions.length) {
-    console.log("ATS BULLET REVIEW: Using first-stage validated suggestions")
-    return accepted
 }
 
-return finalSuggestions
-} catch (error) {
-    console.error("ATS BULLET REVIEW ERROR:", error.message)
-    return []
-}
-}
-
-
-
-
-
-const createSummary = (
-    score,
-    requiredScore,
-    preferredScore,
-    missingRequired,
-    missingPreferred,
-    hasPreferred
+const evaluateResumeContext = async (
+    resumeText,
+    jobDescription,
+    sections,
+    role,
+    jobDomain
 ) => {
-    const level = score >= 85
-        ? "strong"
-        : score >= 70
-            ? "good"
-            : score >= 50
-                ? "moderate"
-                : "limited"
+    const messages = [
+        {
+            role: "system",
+            content: `You are an expert evidence-based resume evaluator for all professional industries.
 
-    let summary = `Your resume shows a ${level} match for this role, with an estimated ATS compatibility score of ${score}%.`
+Evaluate the resume against the supplied job description.
 
-    if (requiredScore !== null) {
-        summary += ` Required-skill alignment is ${requiredScore}%.`
+Give scores from 0 to 100 for:
+- experienceMatch: relevance and quality of actual employment, internships, volunteering or other relevant experience
+- projectRelevance: relevance of projects, portfolio work, case studies, campaigns, research or practical work
+- educationMatch: relevance of education, qualifications and coursework to the target role and stated requirements
+
+Score guide:
+- 90-100: Strong, direct and substantial evidence.
+- 75-89: Good evidence with some relevant gaps.
+- 60-74: Moderate evidence with noticeable gaps.
+- 40-59: Limited or indirect evidence.
+- 0-39: Little or no relevant evidence.
+
+Rules:
+1. Do not give high scores merely because a section exists.
+2. Evaluate relevance, quality and evidence.
+3. Never invent experience, projects, degrees or achievements.
+4. If a section has no relevant evidence, give a low score.
+5. A student can have strong project relevance without professional experience.
+6. Do not treat academic projects as professional employment.
+7. Do not claim real users or production deployment unless explicitly stated.
+8. Strengths must be supported by specific resume content.
+9. Suggestions must be practical and concise.
+10. Do not recommend adding skills already demonstrated.
+11. Evaluate according to the actual job domain and role.
+12. Do not penalize non-technical resumes for lacking programming skills.
+13. Do not penalize technical resumes for lacking unrelated business skills.
+14. Do not award high experience scores based only on academic education.
+15. Do not award high project scores for unrelated projects.
+16. Do not award high education scores solely because a degree exists.
+17. Do not invent metrics, numbers or business impact.
+18. Evaluate sales, HR, finance, marketing, operations, healthcare, education, design and other careers using their relevant domain evidence.
+19. Return no more than 5 strengths and 5 suggestions.
+20. If no relevant evidence exists, score accordingly.
+- For every score, provide an exact continuous evidence excerpt from the resume.
+- Evidence must directly support the score.
+- Never give a high score merely because a section exists.
+- If no relevant evidence exists, return an empty evidence string and score 0.
+- Education score must reflect relevance to the target role and its stated education requirements.
+- Experience score must reflect actual relevant work, internships or practical experience.
+- Project score must reflect actual project relevance and demonstrated work.
+- Never invent evidence.
+
+Return valid JSON only:
+
+{
+  "experienceMatch": 0,
+  "experienceEvidence": "",
+  "experienceReason": "",
+  "projectRelevance": 0,
+  "projectEvidence": "",
+  "projectReason": "",
+  "educationMatch": 0,
+  "educationEvidence": "",
+  "educationReason": "",
+  "strengths": [],
+  "suggestions": [],
+  "softSkills": []
+}
+`
+        },
+        {
+            role: "user",
+            content: `TARGET ROLE: ${role}\nJOB DOMAIN: ${jobDomain}\nJOB DESCRIPTION:\n${jobDescription}\n\nRESUME SECTIONS:\n${JSON.stringify(sections)}\n\nFULL RESUME:\n${resumeText}`
+        }
+    ]
+
+    const parsed = parseAIJson(await askAi(messages))
+
+    const experienceEvidence = String(
+    parsed.experienceEvidence || ""
+).trim()
+
+const projectEvidence = String(
+    parsed.projectEvidence || ""
+).trim()
+
+const educationEvidence = String(
+    parsed.educationEvidence || ""
+).trim()
+
+return {
+    experienceMatch: findEvidence(resumeText, experienceEvidence)
+        ? safeScore(parsed.experienceMatch)
+        : 0,
+
+    projectRelevance: findEvidence(resumeText, projectEvidence)
+        ? safeScore(parsed.projectRelevance)
+        : 0,
+
+    educationMatch: findEvidence(resumeText, educationEvidence)
+        ? safeScore(parsed.educationMatch)
+        : 0,
+
+    experienceReason: String(parsed.experienceReason || ""),
+    projectReason: String(parsed.projectReason || ""),
+    educationReason: String(parsed.educationReason || ""),
+    strengths: uniqueStrings(parsed.strengths, 5),
+    suggestions: uniqueStrings(parsed.suggestions, 5),
+    softSkills: uniqueStrings(parsed.softSkills, 8)
+}
+}
+
+
+const extractResumeBullets = sections => {
+    const source = [
+        sections.experience,
+        sections.projects,
+        sections.achievements,
+        sections.other
+    ].filter(Boolean).join("\n")
+
+    return [...new Set(
+        source
+            .split("\n")
+            .map(line =>
+                line.replace(/^[\s•●▪◦‣\-*]+/, "").trim()
+            )
+            .filter(line => {
+                const words = line.split(/\s+/)
+
+                if (words.length < 8 || words.length > 65) {
+                    return false
+                }
+
+                if (/^(education|skills|experience|projects|certifications)$/i.test(line)) {
+                    return false
+                }
+
+                return true
+            })
+    )].slice(0, 35)
+}
+
+const generateBulletSuggestions = async (
+    resumeText,
+    jobDescription,
+    requirements,
+    sections
+) => {
+    const bullets = extractResumeBullets(sections)
+
+    if (!bullets.length) return []
+
+    const messages = [
+        {
+            role: "system",
+            content: `You are an expert professional resume editor.
+
+Improve resume bullet points to make them clearer, stronger and more relevant to the target job.
+
+STRICT RULES:
+1. Original must exactly match one of the supplied resume bullets.
+2. Preserve the original facts and meaning.
+3. Never invent technologies, tools, responsibilities or achievements.
+4. Never invent numbers, percentages, metrics or business impact.
+5. Do not claim professional experience when the original describes an academic or personal project.
+6. You may improve grammar, sentence structure, clarity and action verbs.
+7. You may use relevant job description terminology only when the original bullet supports it.
+8. Do not add unsupported skills simply because they appear in the job description.
+9. Do not rewrite bullets that are already clear and effective.
+10. Return a maximum of 3 genuinely useful improvements.
+11. If no safe improvement exists, return an empty array.
+
+Return valid JSON only:
+{
+  "bulletSuggestions": [
+    {
+      "original": "Exact original bullet",
+      "improved": "Improved bullet",
+      "targetRequirement": "Related job requirement",
+      "reason": "Short explanation"
+    }
+  ]
+}`
+        },
+        {
+            role: "user",
+            content: `JOB DESCRIPTION:
+${jobDescription}
+
+JOB REQUIREMENTS:
+${JSON.stringify(requirements)}
+
+EXISTING RESUME BULLETS:
+${JSON.stringify(bullets)}`
+        }
+    ]
+
+    const parsed = parseAIJson(await askAi(messages))
+    const allowedBullets = new Set(bullets)
+
+    const seen = new Set()
+
+    return safeArray(parsed.bulletSuggestions)
+        .filter(item => {
+            if (
+                typeof item?.original !== "string" ||
+                typeof item?.improved !== "string"
+            ) {
+                return false
+            }
+
+            const original = item.original.trim()
+            const improved = item.improved.trim()
+
+            if (!allowedBullets.has(original)) return false
+
+            if (
+                !improved ||
+                normalize(original) === normalize(improved) ||
+                improved.split(/\s+/).length < 8 ||
+                improved.length > 600
+            ) {
+                return false
+            }
+
+            const key = normalize(original)
+
+            if (seen.has(key)) return false
+
+            seen.add(key)
+
+            return true
+        })
+        .map(item => ({
+            original: item.original.trim(),
+            improved: item.improved.trim(),
+            targetRequirement: String(
+                item.targetRequirement || ""
+            ).trim(),
+            reason: String(item.reason || "").trim()
+        }))
+        .slice(0, 3)
+}
+
+
+const getKeywordLists = (requiredMatches, preferredMatches) => {
+    const getNames = (items, status) =>
+        items
+            .filter(item => item.status === status)
+            .map(item => item.name)
+
+    return {
+        matchedKeywords: [
+            ...getNames(requiredMatches, "matched"),
+            ...getNames(preferredMatches, "matched")
+        ],
+        matchedRequiredKeywords: getNames(requiredMatches, "matched"),
+        matchedPreferredKeywords: getNames(preferredMatches, "matched"),
+        partialKeywords: [
+            ...getNames(requiredMatches, "partial"),
+            ...getNames(preferredMatches, "partial")
+        ],
+        partialRequiredKeywords: getNames(requiredMatches, "partial"),
+        partialPreferredKeywords: getNames(preferredMatches, "partial"),
+        missingRequiredKeywords: getNames(requiredMatches, "missing"),
+        missingPreferredKeywords: getNames(preferredMatches, "missing")
+    }
+}
+
+const createRecommendations = (
+    requiredMatches,
+    preferredMatches,
+    contextSuggestions
+) => {
+    const suggestions = [...safeArray(contextSuggestions)]
+
+    const cleanName = name =>
+        String(name || "")
+            .replace(/^(experience with|experience in|knowledge of|proficiency in|familiarity with|ability to|possessing|understanding of)\s+/i, "")
+            .trim()
+
+    for (const item of requiredMatches) {
+        const name = cleanName(item.name)
+
+        if (item.status === "missing") {
+            suggestions.push(
+                `If you have this experience, demonstrate your knowledge of ${name} through a relevant example or achievement.`
+            )
+        }
+
+        if (item.status === "partial") {
+            suggestions.push(
+                `Strengthen the evidence for ${name} by describing a specific task, project or responsibility you handled.`
+            )
+        }
     }
 
-    if (hasPreferred && preferredScore !== null) {
-        summary += ` Preferred-skill alignment is ${preferredScore}%.`
+    for (const item of preferredMatches) {
+        const name = cleanName(item.name)
+
+        if (item.status === "missing") {
+            suggestions.push(
+                `If applicable, highlight practical experience with ${name} and explain how you used it.`
+            )
+        }
+
+        if (item.status === "partial") {
+            suggestions.push(
+                `Add a specific example demonstrating your practical experience with ${name}.`
+            )
+        }
+    }
+
+    return uniqueStrings(suggestions, 8)
+}
+
+const createSummary = ({
+    scoreLabel,
+    atsScore,
+    role,
+    requiredMatches,
+    preferredMatches
+}) => {
+    const count = (items, status) =>
+        items.filter(item => item.status === status).length
+
+    const matchedRequired = count(requiredMatches, "matched")
+    const partialRequired = count(requiredMatches, "partial")
+    const missingRequired = count(requiredMatches, "missing")
+
+    const matchedPreferred = count(preferredMatches, "matched")
+    const partialPreferred = count(preferredMatches, "partial")
+    const missingPreferred = count(preferredMatches, "missing")
+
+    const article = scoreLabel.toLowerCase().startsWith("excellent")
+        ? "an"
+        : "a"
+
+    let summary = `Your resume shows ${article} ${scoreLabel.toLowerCase()} for the ${role} role, with an estimated ATS match score of ${atsScore}%. `
+
+    if (requiredMatches.length) {
+        summary += `Among ${requiredMatches.length} required qualifications, ${matchedRequired} are matched, ${partialRequired} are partially matched, and ${missingRequired} are not demonstrated. `
     } else {
-        summary += " The job description does not specify a separate preferred-skills section."
+        summary += "No separate required qualifications were identified in the job description. "
     }
 
-    if (missingRequired.length) {
-        summary += ` Areas to strengthen include ${missingRequired.slice(0, 3).join(", ")}.`
-    } else if (missingPreferred.length) {
-        summary += ` Consider strengthening preferred areas such as ${missingPreferred.slice(0, 3).join(", ")}.`
+    if (preferredMatches.length) {
+        summary += `Among ${preferredMatches.length} preferred qualifications, ${matchedPreferred} are matched, ${partialPreferred} are partially matched, and ${missingPreferred} are not demonstrated.`
+    } else {
+        summary += "No separate preferred qualifications were identified."
     }
 
     return summary
 }
 
+
+const getSectionScore = (sections, resumeText) => {
+    let score = 0
+
+    // Contact information
+    if (/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(resumeText)) {
+        score += 20
+    }
+
+    // Important resume sections
+    if (sections.summary?.trim()) score += 10
+    if (sections.skills?.trim()) score += 15
+    if (sections.experience?.trim()) score += 20
+    if (sections.projects?.trim()) score += 15
+    if (sections.education?.trim()) score += 15
+
+    // Additional sections
+    if (
+        sections.certifications?.trim() ||
+        sections.achievements?.trim()
+    ) {
+        score += 5
+    }
+
+    return Math.min(score, 100)
+}
+
 export const analyseATS = async (req, res) => {
-    let filePath
+    let uploadedFilePath
 
     try {
-        if (!req.file) {
+        const file = req.file
+        const jobDescription = String(
+            req.body.jobDescription || ""
+        ).trim()
+
+        if (!file) {
             return res.status(400).json({
-                success: false,
-                message: "Please upload your resume."
+                message: "Please upload your resume"
             })
         }
 
-        filePath = req.file.path
+        uploadedFilePath = file.path
 
-        const jobDescription = String(req.body.jobDescription || "").trim()
+        if (!jobDescription) {
+            return res.status(400).json({
+                message: "Please provide the job description"
+            })
+        }
 
         if (jobDescription.length < 50) {
             return res.status(400).json({
-                success: false,
-                message: "Please enter a valid job description."
+                message: "Please provide a more detailed job description"
             })
         }
 
-        const { text: resumeText, pages } = await extractResumeText(req.file)
+        const resumeText = await extractResumeText(file)
 
-        if (resumeText.length < 100) {
+        if (!resumeText || resumeText.length < 100) {
             return res.status(400).json({
-                success: false,
-                message: "Could not extract enough text from this resume. Please upload a text-based PDF or DOCX."
+                message: "Could not extract enough text from your resume. Please upload a readable PDF or DOCX file."
             })
         }
 
-        const resumeSections = getResumeSections(resumeText)
-        const sections = detectSections(resumeText)
-        const jdSections = extractJDSections(jobDescription)
+        const sections = getSections(resumeText)
 
-        let aiData = {}
+        const extractedRequirements = await extractRequirements(
+            jobDescription
+        )
 
-        try {
-            const aiResponse = await askAi([
-                {
-                    role: "system",
-                    content: `Return only valid JSON.
+        const requiredRequirements =
+            extractedRequirements.requiredRequirements
 
-Analyze the job description and resume.
-Extract concise requirements using exact concepts from the job description.
-Separate minimum requirements from preferred requirements.
-Do not include responsibilities as minimum qualifications unless they are explicitly listed as requirements.
-Do not invent requirements.
-Do not treat a missing preferred section as a list of missing skills.
-Group alternatives such as SQL or Python into one requirement when appropriate.
+        const preferredRequirements =
+            extractedRequirements.preferredRequirements
 
-Return:
-{
-"role":"",
-"requiredRequirements":[{"keyword":""}],
-"preferredRequirements":[{"keyword":""}],
-"strengths":[],
-"suggestions":[],
-"hrRedFlags":[],
-"seniority":{"estimatedLevel":"Intern","confidence":"medium","explanation":""},
-"summary":""
-}`
-                },
-                {
-                    role: "user",
-                    content: `JOB DESCRIPTION:\n${jobDescription.slice(0, 10000)}\n\nRESUME:\n${resumeText.slice(0, 14000)}`
-                }
-            ])
+        const allRequirements = [
+            ...requiredRequirements,
+            ...preferredRequirements
+        ]
 
-            aiData = parseAIJson(aiResponse)
-        } catch (error) {
-            console.error("ATS AI evaluation error:", error.message)
+        if (!allRequirements.length) {
+            return res.status(422).json({
+                message: "Could not identify job requirements. Please provide a clearer job description."
+            })
         }
 
-        const productRole = isProductAnalyticsRole(jobDescription)
-
-        let requiredNames
-        let preferredNames
-
-        if (productRole) {
-            requiredNames = extractProductRequirements(
-                jdSections.required,
-                jdSections.responsibilities
-            )
-
-            preferredNames = []
-        } else {
-            requiredNames = extractGenericRequirements(
-                jdSections.required || jobDescription,
-                aiData.requiredRequirements,
-                "required"
-            )
-
-            preferredNames = extractGenericRequirements(
-                jdSections.preferred,
-                aiData.preferredRequirements,
-                "preferred"
-            )
-        }
-
-        if (!requiredNames.length && Array.isArray(aiData.requiredRequirements)) {
-            requiredNames = unique(
-                aiData.requiredRequirements
-                    .map(item => typeof item === "string"
-                        ? item
-                        : item?.keyword || item?.name
-                    )
-                    .filter(Boolean)
-                    .map(canonical)
-            )
-        }
-
-        const required = requiredNames.map(name =>
-            matchRequirement(name, resumeText, resumeSections)
-        )
-
-        const preferred = preferredNames.map(name =>
-            matchRequirement(name, resumeText, resumeSections)
-        )
-
-        const requiredScore = calculateMatch(required)
-        const hasPreferred = preferred.length > 0
-        const preferredScore = hasPreferred
-            ? calculateMatch(preferred)
-            : null
-
-        const testingRole = contains(jobDescription, [
-            "test engineering",
-            "quality assurance",
-            "software testing",
-            "test automation",
-            "qa engineer",
-            "test engineer"
-        ])
-
-        const experienceScore = calculateExperience(
-            resumeSections,
-            productRole,
-            testingRole
-        )
-
-        const projectScore = calculateProjects(
-            resumeSections.Projects,
-            productRole,
-            testingRole
-        )
-
-        const educationScore = calculateEducation(
-            resumeText,
-            resumeSections.Education
-        )
-
-        const readabilityScore = calculateReadability(
+        const allMatches = await evaluateRequirements(
+            allRequirements,
             resumeText,
             sections
         )
 
-        const scoreBreakdown = {
-            requiredSkills: requiredScore ?? 0,
-            preferredSkills: preferredScore,
-            experience: experienceScore,
-            projects: projectScore,
-            education: educationScore,
-            readability: readabilityScore
-        }
+        const requiredMatches = allMatches.slice(
+            0,
+            requiredRequirements.length
+        )
+
+        const preferredMatches = allMatches.slice(
+            requiredRequirements.length
+        )
+
+        const context = await evaluateResumeContext(
+            resumeText,
+            jobDescription,
+            sections,
+            extractedRequirements.role,
+            extractedRequirements.jobDomain
+        )
+
+        const bulletSuggestions = await generateBulletSuggestions(
+            resumeText,
+            jobDescription,
+            allRequirements,
+            sections
+        )
+
+        const requiredScore = calculateMatchScore(requiredMatches)
+        const preferredScore = calculateMatchScore(preferredMatches)
+
+        const experienceScore = context.experienceMatch
+        const projectScore = context.projectRelevance
+        const educationScore = context.educationMatch
+
+        const structureScore = getSectionScore(
+            sections,
+            resumeText
+        )
+
+        const hasRequiredSkills = requiredMatches.length > 0
+        const hasPreferredSkills = preferredMatches.length > 0
 
         const weights = {
-            requiredSkills: 0.40,
-            preferredSkills: 0.10,
-            experience: 0.20,
-            projects: 0.15,
-            education: 0.10,
-            readability: 0.05
+            requiredSkills: hasRequiredSkills ? 65 : 0,
+            preferredSkills: hasPreferredSkills ? 15 : 0,
+            experienceMatch: 10,
+            projectRelevance: 5,
+            educationMatch: 5
         }
 
-        let total = 0
-        let activeWeight = 0
+        const activeWeight = Object.values(weights).reduce(
+            (total, weight) => total + weight,
+            0
+        )
 
-        for (const [key, weight] of Object.entries(weights)) {
-            if (key === "requiredSkills" && requiredScore === null) {
-                continue
-            }
-
-            if (key === "preferredSkills" && !hasPreferred) {
-                continue
-            }
-
-            total += scoreBreakdown[key] * weight
-            activeWeight += weight
-        }
+        const weightedScore =
+            (requiredScore ?? 0) * weights.requiredSkills +
+            (preferredScore ?? 0) * weights.preferredSkills +
+            experienceScore * weights.experienceMatch +
+            projectScore * weights.projectRelevance +
+            educationScore * weights.educationMatch
 
         const atsScore = activeWeight
-            ? clamp(total / activeWeight)
+            ? Math.round(weightedScore / activeWeight)
             : 0
 
-        const matchedRequiredKeywords = required
-            .filter(item => item.matched)
-            .map(item => item.keyword)
+        const scoreLabel =
+            atsScore >= 80
+                ? "Excellent Match"
+                : atsScore >= 65
+                    ? "Good Match"
+                    : atsScore >= 45
+                        ? "Moderate Match"
+                        : "Needs Improvement"
 
-        const matchedPreferredKeywords = preferred
-            .filter(item => item.matched)
-            .map(item => item.keyword)
-
-        const missingRequiredKeywords = required
-            .filter(item => !item.matched)
-            .map(item => item.keyword)
-
-        const missingPreferredKeywords = preferred
-            .filter(item => !item.matched)
-            .map(item => item.keyword)
-
-        const matchedKeywords = unique([
-            ...matchedRequiredKeywords,
-            ...matchedPreferredKeywords
-        ])
-
-        const softSkills = getSoftSkills(resumeText)
-
-        const strengths = getStrengths(
-            resumeText,
-            required,
-            preferred
+        const keywordLists = getKeywordLists(
+            requiredMatches,
+            preferredMatches
         )
 
-        const suggestions = getSuggestions(
-            missingRequiredKeywords,
-            missingPreferredKeywords,
-            softSkills,
-            productRole
+        const count = (items, status) =>
+            items.filter(item => item.status === status).length
+
+        const matchedRequiredCount = count(requiredMatches, "matched")
+        const partialRequiredCount = count(requiredMatches, "partial")
+        const missingRequiredCount = count(requiredMatches, "missing")
+
+        const matchedPreferredCount = count(preferredMatches, "matched")
+        const partialPreferredCount = count(preferredMatches, "partial")
+        const missingPreferredCount = count(preferredMatches, "missing")
+
+        const strengths = uniqueStrings(context.strengths, 5)
+
+        const suggestions = createRecommendations(
+            requiredMatches,
+            preferredMatches,
+            context.suggestions
         )
 
-        let bulletSuggestions = []
-
-        try {
-            bulletSuggestions = await getBulletSuggestions(
-                resumeText,
-                jobDescription
-            )
-        } catch (error) {
-            console.error("Resume rewrite error:", error.message)
+        const requirements = {
+            required: requiredMatches,
+            preferred: preferredMatches,
+            minimumYears: extractedRequirements.minimumYears,
+            educationRequirement: extractedRequirements.educationRequirement
         }
 
-        const resumeImprovements = bulletSuggestions.map(item => ({
-            section: "Resume Bullet",
-            original: item.original,
-            improved: item.improved,
-            recommendation: item.improved,
-            reason: item.reason
-        }))
-
-        const contactFound = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(resumeText)
-        const githubFound = /github\.com\//i.test(resumeText)
-        const linkedinFound = /linkedin\.com\/in\//i.test(resumeText)
-
-        const detectedSections = sections
-            .filter(item => item.found)
-            .map(item => item.name)
-
-        const atsEssentials = {
-            fileFormat: {
-                status: "good",
-                value: (req.file.originalname.split(".").pop() || "").toUpperCase(),
-                details: "Supported document format."
-            },
-            fileSize: {
-                status: req.file.size <= 5 * 1024 * 1024 ? "good" : "warning",
-                value: `${(req.file.size / 1048576).toFixed(2)} MB`,
-                details: "Uploaded resume file size."
-            },
-            contactInformation: {
-                status: contactFound ? "good" : "warning",
-                details: [
-                    contactFound ? "Email detected" : "Email not detected",
-                    linkedinFound ? "LinkedIn detected" : "LinkedIn not detected",
-                    githubFound ? "GitHub detected" : "GitHub not detected"
-                ].join(". ")
-            },
-            sectionHeadings: {
-                status: detectedSections.length >= 4 ? "good" : "warning",
-                details: `Detected ${detectedSections.length} standard sections.`,
-                foundSections: detectedSections
-            },
-            datesAndLinks: {
-                status: /\b(19|20)\d{2}\b/.test(resumeText) ? "good" : "warning",
-                details: "Date and profile link extraction check."
-            },
-            readability: {
-                status: readabilityScore >= 70 ? "good" : "warning",
-                details: `${resumeText.split(/\s+/).length} words extracted. This is a text extraction estimate, not a visual ATS guarantee.`
-            }
-        }
-
-        const lines = resumeText.split("\n").filter(Boolean)
-
-        const contentAnalysis = {
-            atsParseRate: readabilityScore,
-            quantifyingImpact: clamp(
-                lines.filter(line => /\d+/.test(line)).length /
-                Math.max(1, lines.length) * 100
-            ),
-            repetition: 100,
-            grammar: 75,
-            bulletConsistency: 75,
-            issues: []
-        }
-
-        const sectionAnalysis = {
-            score: clamp(detectedSections.length / sections.length * 100),
-            sections
-        }
-
-        const summary = createSummary(
-            atsScore,
-            requiredScore,
-            preferredScore,
-            missingRequiredKeywords,
-            missingPreferredKeywords,
-            hasPreferred
-        )
+        const wordCount = resumeText.split(/\s+/).filter(Boolean).length
 
         const report = {
-            success: true,
             atsScore,
-            role: aiData.role || "Target Role",
-            hasPreferredSkills: hasPreferred,
+            scoreLabel,
+            role: extractedRequirements.role,
+            hasPreferredSkills,
+
             resumeMetadata: {
-                fileName: req.file.originalname,
-                fileType: req.file.mimetype,
-                fileSize: req.file.size,
-                pages
+                fileName: file.originalname,
+                fileType: path.extname(file.originalname || "").toLowerCase(),
+                wordCount,
+                characterCount: resumeText.length
             },
-            scoreBreakdown,
-            contentAnalysis,
-            sectionAnalysis,
-            atsEssentials,
-            requirements: {
-                required,
-                preferred
-            },
-            softSkills,
-            hrRedFlags: Array.isArray(aiData.hrRedFlags)
-                ? aiData.hrRedFlags
-                : [],
-            seniority: aiData.seniority || {
-                estimatedLevel: "Intern",
-                confidence: "medium",
-                explanation: "Entry-level role assessment."
-            },
-            tailoring: {
-                roleAlignment: atsScore,
-                requiredSkillsMatch: requiredScore ?? 0,
-                preferredSkillsMatch: preferredScore,
-                experienceRelevance: experienceScore,
+
+            scoreBreakdown: {
+                requiredSkills: requiredScore ?? 0,
+                preferredSkills: hasPreferredSkills ? preferredScore : null,
+                experienceMatch: experienceScore,
                 projectRelevance: projectScore,
-                matchedKeywords,
-                matchedRequiredKeywords,
-                matchedPreferredKeywords,
-                missingRequiredKeywords,
-                missingPreferredKeywords,
-                strengths,
-                suggestions
+                educationMatch: educationScore,
+                resumeReadability: structureScore,
+                experience: experienceScore,
+                projects: projectScore,
+                education: educationScore,
+                readability: structureScore
             },
-            matchedKeywords,
-            matchedRequiredKeywords,
-            matchedPreferredKeywords,
-            missingRequiredKeywords,
-            missingPreferredKeywords,
-            strengths,
-            suggestions,
-            bulletSuggestions,
-            resumeImprovements,
-            summary,
+
             scoringInfo: {
-                method: "Evidence-based job description and resume comparison",
-                weights: {
-                    requiredSkills: 40,
-                    preferredSkills: 10,
-                    experience: 20,
-                    projects: 15,
-                    education: 10,
-                    readability: 5
+                weights,
+                formula: "Required skills 65%, preferred skills 15%, experience 10%, project relevance 5%, education 5%. Weights for requirement categories absent from the job description are excluded and remaining weights are normalized.",
+                partialMatchValue: 0.5,
+                note: "The ATS score is an AI-assisted estimate based on the supplied resume and job description. Resume structure is evaluated separately and is not included in the weighted match score."
+            },
+
+            contentAnalysis: {
+                wordCount,
+                characterCount: resumeText.length,
+                readabilityScore: structureScore,
+                structureScore
+            },
+
+            sectionAnalysis: Object.fromEntries(
+                Object.entries(sections).map(([key, value]) => [
+                    key,
+                    {
+                        present: Boolean(value.trim()),
+                        content: value
+                    }
+                ])
+            ),
+
+            atsEssentials: {
+                contactInformation: /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(resumeText),
+                skillsSection: Boolean(sections.skills.trim()),
+                experienceSection: Boolean(sections.experience.trim()),
+                educationSection: Boolean(sections.education.trim()),
+                projectsSection: Boolean(sections.projects.trim())
+            },
+
+            requirements,
+
+            requirementSummary: {
+                required: {
+                    total: requiredMatches.length,
+                    matched: matchedRequiredCount,
+                    partial: partialRequiredCount,
+                    missing: missingRequiredCount
                 },
-                requirementCounts: {
-                    required: required.length,
-                    matchedRequired: matchedRequiredKeywords.length,
-                    missingRequired: missingRequiredKeywords.length,
-                    preferred: preferred.length,
-                    matchedPreferred: matchedPreferredKeywords.length,
-                    missingPreferred: missingPreferredKeywords.length
+                preferred: {
+                    total: preferredMatches.length,
+                    matched: matchedPreferredCount,
+                    partial: partialPreferredCount,
+                    missing: missingPreferredCount
                 },
-                confidence: required.length ? "standard" : "limited",
-                note: hasPreferred
-                    ? "Estimated compatibility score, not an employer-specific ATS score. Scores are based on evidence detected in the uploaded resume."
-                    : "No separate preferred-skills section was found in the job description. Preferred skills are excluded from the score calculation rather than treated as missing or automatically matched."
-            }
+                total: allMatches.length,
+                matched: matchedRequiredCount + matchedPreferredCount,
+                partial: partialRequiredCount + partialPreferredCount,
+                missing: missingRequiredCount + missingPreferredCount
+            },
+
+            softSkills: context.softSkills,
+
+            hrRedFlags: [],
+
+            seniority: extractedRequirements.seniority,
+
+            tailoring: {
+                role: extractedRequirements.role,
+                minimumYears: extractedRequirements.minimumYears,
+                educationRequirement: extractedRequirements.educationRequirement
+            },
+
+            ...keywordLists,
+
+            strengths,
+
+            suggestions,
+
+            bulletSuggestions,
+
+            resumeImprovements: bulletSuggestions,
+
+            summary: createSummary({
+                scoreLabel,
+                atsScore,
+                role: extractedRequirements.role,
+                requiredMatches,
+                preferredMatches
+            }),
+
+            disclaimer: "This is an AI-assisted estimate, not the score produced by a specific company's ATS software. Actual screening systems may use different criteria."
         }
 
         return res.status(200).json(report)
@@ -2382,14 +1214,17 @@ Return:
         console.error("ATS Analysis Error:", error)
 
         return res.status(500).json({
-            success: false,
-            message: error.message || "Unable to analyze resume."
+             message: "Unable to analyze your resume right now. Please try again."
         })
     } finally {
-        if (filePath && fs.existsSync(filePath)) {
-            fs.unlink(filePath, error => {
-                if (error) console.error("Resume cleanup error:", error)
-            })
+        if (uploadedFilePath) {
+            try {
+                await fs.unlink(uploadedFilePath)
+            } catch (error) {
+                if (error.code !== "ENOENT") {
+                    console.error("Resume cleanup error:", error.message)
+                }
+            }
         }
     }
 }

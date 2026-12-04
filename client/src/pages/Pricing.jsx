@@ -1,6 +1,5 @@
-
 import React, { useState } from "react";
-import { FaArrowLeft, FaCheck, FaGem, FaStar } from "react-icons/fa";
+import { FaArrowLeft, FaCheck, FaGem, FaStar, FaRobot } from "react-icons/fa";
 import { useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
 import axios from "axios";
@@ -11,7 +10,6 @@ import { setUserData } from "../redux/userSlice";
 function Pricing() {
     const navigate = useNavigate();
     const dispatch = useDispatch();
-
     const [selectedPlan, setSelectedPlan] = useState("free");
     const [loadingPlan, setLoadingPlan] = useState(null);
 
@@ -20,10 +18,10 @@ function Pricing() {
             id: "free",
             name: "Free",
             price: "₹0",
-            credits: 100,
+            credits: 300,
             description: "Perfect for beginners starting their interview preparation.",
             features: [
-                "100 AI Interview Credits",
+                "300 AI Interview Credits",
                 "Basic Performance Report",
                 "Voice Interview Access",
                 "Limited History Tracking"
@@ -33,12 +31,12 @@ function Pricing() {
         {
             id: "basic",
             name: "Starter Pack",
-            price: "₹100",
-            amount: 10000,
-            credits: 500,
+            price: "₹500",
+            amount: 50000,
+            credits: 900,
             description: "Great for focused practice and improving your skills.",
             features: [
-                "500 AI Interview Credits",
+                "900 AI Interview Credits",
                 "Detailed AI Feedback",
                 "Performance Analytics",
                 "Full Interview History"
@@ -49,10 +47,10 @@ function Pricing() {
             name: "Pro Pack",
             price: "₹1000",
             amount: 100000,
-            credits: 1000,
+            credits: 1800,
             description: "The complete experience for serious job preparation.",
             features: [
-                "1000 AI Interview Credits",
+                "1800 AI Interview Credits",
                 "Advanced AI Feedback",
                 "Skill Trend Analysis",
                 "Priority AI Processing"
@@ -63,7 +61,6 @@ function Pricing() {
 
     const handlePayment = async (plan) => {
         if (plan.default) return;
-
         try {
             setLoadingPlan(plan.id);
             setSelectedPlan(plan.id);
@@ -126,9 +123,7 @@ function Pricing() {
                 console.log("Payment failed:", response.error);
                 setLoadingPlan(null);
             });
-
             rzp.open();
-
         } catch (error) {
             console.error("Payment Error:", error.response?.data || error.message);
             alert(error.response?.data?.message || error.message || "Something went wrong.");
@@ -137,10 +132,10 @@ function Pricing() {
     };
 
     return (
-        <div className="min-h-screen bg-[#FAF9FF] px-5 py-12 sm:px-8 sm:py-16">
+        <div className="min-h-screen bg-[#FAF9FF] px-4 pt-5 pb-12 sm:px-8 sm:pt-8 sm:pb-16">
 
-            <div className="max-w-6xl mx-auto mb-14">
-                <div className="flex items-center justify-between mb-12">
+           <div className="max-w-6xl mx-auto mb-3 sm:mb-5">
+                <div className="flex items-center justify-between">
                     <button
                         onClick={() => navigate("/")}
                         className="flex items-center justify-center w-11 h-11 rounded-xl bg-white border border-[#EAE5FF] text-[#7657E8] hover:bg-[#F0EBFF] transition shadow-sm"
@@ -148,13 +143,23 @@ function Pricing() {
                         <FaArrowLeft />
                     </button>
 
-                    <div className="flex items-center gap-2 text-[#7657E8] font-bold text-lg">
-                        <FaGem />
-                        <span>MockAura AI</span>
+                    <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-[#7657E8] text-white flex items-center justify-center shadow-md shadow-purple-200">
+                            <FaRobot className="text-xl" />
+                        </div>
+
+                        <div>
+                            <h2 className="font-bold text-lg text-[#211B3A] leading-tight">
+                                MockAura AI
+                            </h2>
+                            <p className="text-[10px] text-[#89839D] tracking-wider">
+                                PRACTICE SMARTER
+                            </p>
+                        </div>
                     </div>
                 </div>
 
-                <div className="text-center max-w-2xl mx-auto">
+                <div className="text-center max-w-2xl mx-auto mt-4 sm:mt-5">
                     <span className="inline-flex items-center gap-2 bg-[#F0EBFF] text-[#7657E8] px-4 py-2 rounded-full text-sm font-semibold mb-5">
                         <FaStar />
                         Simple and Flexible Pricing
@@ -213,7 +218,7 @@ function Pricing() {
                                 {plan.name}
                             </h2>
 
-                            <p className="text-[#89839D] text-sm mt-3 min-h-[42px] leading-relaxed">
+                            <p className="text-[#89839D] text-sm mt-3 min-h-10.5 leading-relaxed">
                                 {plan.description}
                             </p>
 
@@ -241,7 +246,7 @@ function Pricing() {
                                         key={index}
                                         className="flex items-start gap-3 text-[#625C77] text-sm"
                                     >
-                                        <span className="w-5 h-5 shrink-0 rounded-full bg-[#F0EBFF] flex items-center justify-center mt-[-2px]">
+                                        <span className="w-5 h-5 shrink-0 rounded-full bg-[#F0EBFF] flex items-center justify-center -mt-0.5">
                                             <FaCheck className="text-[#7657E8] text-[10px]" />
                                         </span>
                                         <span>{feature}</span>

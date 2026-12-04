@@ -500,7 +500,6 @@ const History = () => {
                                                     <div className="absolute bottom-12 right-0 z-40 w-48 overflow-hidden rounded-xl border border-[#EEEAF9] bg-white py-1 shadow-xl">
                                                         <button
                                                             type="button"
-                                                            disabled={!isCompleted}
                                                             onClick={() => {
                                                                 setOpenMenu(null)
                                                                 navigate(`/report/${item._id}`)
@@ -513,7 +512,7 @@ const History = () => {
 
                                                         <button
                                                             type="button"
-                                                            disabled={!isCompleted || downloadingId === item._id}
+                                                            disabled={downloadingId === item._id}
                                                             onClick={() => downloadReport(item)}
                                                             className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-[#514A68] hover:bg-[#F8F6FF] disabled:cursor-not-allowed disabled:opacity-40"
                                                         >

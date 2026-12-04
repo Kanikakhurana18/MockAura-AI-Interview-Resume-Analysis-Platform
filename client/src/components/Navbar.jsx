@@ -1,4 +1,3 @@
-
 import React, { useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import {
@@ -21,14 +20,11 @@ function Navbar() {
     const dispatch = useDispatch()
     const navigate = useNavigate()
     const { userData } = useSelector((state) => state.user)
-
     const [showCreditPopup, setShowCreditPopup] = useState(false)
     const [showUserPopup, setShowUserPopup] = useState(false)
     const [showAuth, setShowAuth] = useState(false)
-
     const creditRef = useRef(null)
     const userRef = useRef(null)
-
     const userInitial =
         userData?.name?.trim()?.charAt(0)?.toUpperCase() ||
         userData?.email?.trim()?.charAt(0)?.toUpperCase()
@@ -145,7 +141,7 @@ function Navbar() {
                                 </button>
 
                                 {showCreditPopup && (
-                                    <div className="absolute right-0 top-12 w-[min(224px,calc(100vw-24px))] bg-white shadow-xl rounded-xl p-4 border border-gray-100 z-[60]">
+                                    <div className="absolute right-0 top-12 w-[min(224px,calc(100vw-24px))] bg-white shadow-xl rounded-xl p-4 border border-gray-100 z-60">
                                         <p className="font-semibold text-gray-900">
                                             Your Credits
                                         </p>
@@ -185,7 +181,7 @@ function Navbar() {
                                 </button>
 
                                 {showUserPopup && (
-                                    <div className="absolute right-0 top-12 w-[min(256px,calc(100vw-24px))] bg-white shadow-xl rounded-2xl border border-gray-100 p-3 z-[60]">
+                                    <div className="absolute right-0 top-12 w-[min(256px,calc(100vw-24px))] bg-white shadow-xl rounded-2xl border border-gray-100 p-3 z-60">
                                         <div className="px-3 py-3 border-b border-gray-100 mb-2 min-w-0">
                                             <p className="font-semibold text-gray-900 truncate">
                                                 {userData.name || 'User'}

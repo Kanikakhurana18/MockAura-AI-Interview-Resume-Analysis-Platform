@@ -1,4 +1,3 @@
-
 import React from 'react'
 import { buildStyles, CircularProgressbar } from 'react-circular-progressbar'
 import 'react-circular-progressbar/dist/styles.css'
@@ -7,7 +6,6 @@ function Timer({ timeLeft, totalTime }) {
     const percentage = totalTime > 0
         ? Math.min(Math.max((timeLeft / totalTime) * 100, 0), 100)
         : 0
-
     const isLowTime = timeLeft <= 15
 
     return (
