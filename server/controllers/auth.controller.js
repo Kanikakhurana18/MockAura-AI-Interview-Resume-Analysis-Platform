@@ -29,8 +29,6 @@ export const googleAuth = async (req, res) => {
         const token = await genToken(user._id)
 
         res.cookie("token", token, cookieOptions)
-        console.log("LOGIN SUCCESS:", email)
-        console.log("Cookie options:", cookieOptions)
 
         return res.status(200).json(user)
     } catch (error) {
