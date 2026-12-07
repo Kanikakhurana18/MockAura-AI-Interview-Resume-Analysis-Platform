@@ -12,8 +12,10 @@ import InterviewPage from './pages/InterviewPage'
 import ATSReport from './pages/ATSReport'
 import ApplicationTracker from './pages/ApplicationTracker'
 
-export const serverUrl = import.meta.env.VITE_SERVER_URL || "http://localhost:8000"
-
+export const serverUrl = import.meta.env.PROD
+    ? ""
+    : "http://localhost:8000"
+    
 function App() {
     const dispatch = useDispatch()
     const [isCheckingAuth, setIsCheckingAuth] = useState(true)
