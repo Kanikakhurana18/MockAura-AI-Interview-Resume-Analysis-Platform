@@ -9,6 +9,9 @@ const isAuth = (req, res, next) => {
         }
 
         const token = req.cookies?.token
+        console.log("Request URL:", req.originalUrl)
+        console.log("Cookie received:", !!req.headers.cookie)
+        console.log("Token received:", !!req.cookies?.token)
 
         if (!token) {
             return res.status(401).json({
