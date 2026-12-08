@@ -35,7 +35,7 @@ import {
   FaCheckCircle
 } from "react-icons/fa"
 
-const API = `${import.meta.env.VITE_SERVER_URL}/api`
+const API = `${import.meta.env.PROD ? "" : "http://localhost:8000"}/api`
 
 const statuses = ["Applied", "Assessment", "Interview", "Selected", "Rejected"]
 
